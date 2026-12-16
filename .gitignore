@@ -1,0 +1,24 @@
+# Secrets - NEVER commit
+key.txt
+.env
+.env.*
+!.env.example
+
+# Dependencies & build
+node_modules/
+dist/
+coverage/
+
+# Omega runtime state & local databases
+.omega/
+*.sqlite
+*.sqlite-*
+*.db
+
+# Logs (keep runs/.gitkeep or specific hackathon run logs you want to submit)
+*.log
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
