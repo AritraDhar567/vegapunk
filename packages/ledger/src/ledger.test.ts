@@ -1,0 +1,195 @@
+import { appendFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  LedgerWriter,
+  appendEvent,
+  formatIsoWithOffset,
+  formatLogLine,
+  isHeartbeatStale,
+  readHeartbeat,
+  readLedger,
+  readLedgerWithDiagnostics,
+  writeHeartbeat,
+} from "./index.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("ledger: append, read, restart, torn line", () => {
+  it("writes monotonic seq numbers, formats night-shift.log, and continues seq on restart", () => {
+    const shiftDir = makeTempDir("vp-ledger-");
+    const fixedDate = new Date("2026-12-17T03:12:00Z");
+
+    const w1 = LedgerWriter.open({
+      shiftDir,
+      shiftId: "s1217",
+      now: () => fixedDate,
+    });
+    const ev1 = w1.append({
+      agent: "system",
+      type: "shift_started",
+      message: "Night shift started",
+    });
+    const ev2 = w1.append({
+      agent: "shaka",
+      type: "issue_claimed",
+      issueKey: "S1481",
+      state: "CLAIMED",
+      message: "Claimed S1481",
+    });
+    // Duplicate id should be ignored
+    const dup = w1.append({
+      agent: "shaka",
+      type: "issue_claimed",
+      issueKey: "S1481",
+      state: "CLAIMED",
+      message: "Claimed S1481 duplicate",
+    });
+
+    expect(ev1?.seq).toBe(1);
+    expect(ev2?.seq).toBe(2);
+    expect(dup).toBeNull();
+    expect(w1.hasEvent("s1217:S1481:issue_claimed:1")).toBe(true);
+
+    // Simulate process restart
+    const w2 = LedgerWriter.open({
+      shiftDir,
+      shiftId: "s1217",
+      now: () => fixedDate,
+    });
+    expect(w2.currentSeq()).toBe(2);
+    const ev3 = w2.append({
+      agent: "edison",
+      type: "fix_produced",
+      issueKey: "S1481",
+      state: "FIXED_LOCAL",
+      message: "Fix written for S1481",
+    });
+    expect(ev3?.seq).toBe(3);
+
+    const logText = readFileSync(join(shiftDir, "night-shift.log"), "utf8");
+    expect(logText).toContain("shift_started");
+    expect(logText).toContain("(S1481) [CLAIMED]");
+    expect(logText).toContain("Fix written for S1481");
+  });
+
+  it("ignores a torn trailing JSONL line without losing valid events", () => {
+    const shiftDir = makeTempDir("vp-ledger-torn-");
+    const opts = { shiftDir, shiftId: "s1217" };
+    appendEvent(opts, {
+      agent: "system",
+      type: "shift_started",
+      message: "Started",
+    });
+    appendEvent(opts, {
+      agent: "shaka",
+      type: "issue_claimed",
+      issueKey: "S100",
+      state: "CLAIMED",
+      message: "Claimed S100",
+    });
+
+    const ledgerFile = join(shiftDir, "ledger.jsonl");
+    appendFileSync(ledgerFile, '{"v":1,"id":"torn-line-cut-mid-write', "utf8");
+
+    const diag = readLedgerWithDiagnostics(ledgerFile);
+    expect(diag.tornLastLineIgnored).toBe(true);
+    expect(diag.lastSeq).toBe(2);
+    expect(diag.events).toHaveLength(2);
+    expect(readLedger(ledgerFile)).toHaveLength(2);
+
+    // Reopening writer continues cleanly from seq 2
+    const writer = LedgerWriter.open(opts);
+    const next = writer.append({
+      agent: "system",
+      type: "crash_detected",
+      message: "Recovered from torn write",
+    });
+    expect(next?.seq).toBe(3);
+  });
+
+  it("throws on corrupt non-trailing JSONL line", () => {
+    const shiftDir = makeTempDir("vp-ledger-corrupt-");
+    const ledgerFile = join(shiftDir, "ledger.jsonl");
+    writeFileSync(
+      ledgerFile,
+      '{"broken":true\n{"v":1,"id":"s:shift:shift_started:1","seq":1,"ts":"2026-12-17T01:00:00+05:30","shiftId":"s","agent":"system","type":"shift_started","message":"ok"}\n',
+      "utf8"
+    );
+    expect(() => readLedgerWithDiagnostics(ledgerFile)).toThrow(
+      /Corrupt non-trailing JSONL line 1/
+    );
+  });
+
+  it("refuses mixing real and synthetic shift directories", () => {
+    const shiftDir = makeTempDir("vp-ledger-mix-");
+    appendEvent({ shiftDir, shiftId: "real-1", synthetic: false }, {
+      agent: "system",
+      type: "shift_started",
+      message: "Real shift",
+    });
+    expect(() =>
+      LedgerWriter.open({ shiftDir, shiftId: "real-1", synthetic: true })
+    ).toThrow(/Refusing to write synthetic events into real shift directory/);
+
+    const synthDir = makeTempDir("vp-ledger-synth-");
+    appendEvent({ shiftDir: synthDir, shiftId: "fake-1", synthetic: true }, {
+      agent: "system",
+      type: "shift_started",
+      message: "Fake shift",
+    });
+    expect(() =>
+      LedgerWriter.open({ shiftDir: synthDir, shiftId: "fake-1", synthetic: false })
+    ).toThrow(/Refusing to write real shift events into synthetic directory/);
+  });
+
+  it("formats SIMULATED prefix on synthetic log lines and formats ISO offsets", () => {
+    const iso = formatIsoWithOffset(new Date("2026-12-17T00:00:00Z"));
+    expect(iso).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/);
+    const line = formatLogLine({
+      v: 1,
+      id: "s:shift:shift_started:1",
+      seq: 1,
+      ts: "2026-12-17T01:00:00+05:30",
+      shiftId: "s",
+      agent: "system",
+      type: "shift_started",
+      message: "Fake run",
+      synthetic: true,
+    });
+    expect(line).toContain("[SIMULATED] Fake run");
+  });
+});
+
+describe("ledger: heartbeat", () => {
+  it("writes, reads, and checks staleness accurately", () => {
+    const dir = makeTempDir("vp-hb-");
+    const hbPath = join(dir, ".vegapunk", "heartbeat.json");
+    expect(readHeartbeat(hbPath)).toBeNull();
+    expect(isHeartbeatStale(null)).toBe(true);
+
+    const t0 = new Date("2026-12-17T03:00:00+05:30");
+    writeHeartbeat(hbPath, { pid: 1234, ts: t0.toISOString(), shiftId: "s1" });
+
+    const loaded = readHeartbeat(hbPath);
+    expect(loaded?.pid).toBe(1234);
+    expect(isHeartbeatStale(loaded, new Date(t0.getTime() + 5_000), 15_000)).toBe(false);
+    expect(isHeartbeatStale(loaded, new Date(t0.getTime() + 20_000), 15_000)).toBe(true);
+  });
+});

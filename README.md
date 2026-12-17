@@ -1,37 +1,73 @@
-# Night Shift
+# Vegapunk — Night Shift Autonomous Remediation Crew
 
-Autonomous overnight AI agent team built with **Tirion** (Sonar) and **Omega** (Future AGI) for the [WeMakeDevs Night Shift Hackathon](https://www.wemakedevs.org/hackathons/nightshift).
+An autonomous team of AI agents (named after Vegapunk's six satellites) that works overnight on a repository's open SonarQube issues. **Tirion** writes the fixes, **Omega** keeps the crew crash-safe and resumable, **SonarQube** gates every change, and **Egghead City** + the **Morning Report** provide a real-time and auditable projection of the ledger.
 
-## Prerequisites
+Built for the [WeMakeDevs Night Shift Hackathon](https://www.wemakedevs.org/hackathons/nightshift).
 
-- **Node.js** >= 22.18.0
-- **Tirion** CLI & Desktop (`tirion --version`)
-- **Omega** CLI (`omega --version`) and SDK packages (`@future-agi/omega-core`, `@future-agi/omega-sdk`, `@future-agi/omega-memory`)
-- **SonarQube Cloud** project connected to this public GitHub repository
+---
 
-## Setup
+## Architecture & Crew
 
-1. Copy `.env.example` to `.env` and fill in your API keys (`NVIDIA_API_KEY`, `SONAR_TOKEN`, etc.).
-2. Install dependencies:
-   ```bash
-   npm install
-   ```
-3. Verify both tools:
-   ```bash
-   omega doctor
-   tirion doctor
-   ```
-4. Connect Tirion to SonarQube Cloud:
-   ```bash
-   tirion
-   # inside Tirion: /config vortex
-   ```
-   Or headlessly:
-   ```bash
-   printf '%s' "$SONAR_TOKEN" | tirion vortex setup --cloud eu --organization <ORG> --project <PROJECT_KEY>
-   ```
+- **Shaka** (`packages/core`): Chief triage + deterministic merge disposition (`decide()`). LLMs propose fixes; deterministic code disposes.
+- **Edison** (`packages/core`): Headless Tirion adapter supervised via Omega's `SubagentSupervisor` + `LocalSandbox({ inheritEnv: false })` so Tirion never receives GitHub tokens.
+- **Pythagoras** (`packages/contract`, `packages/gates`): Independent local test verification + SonarQube PR quality gate checks.
+- **York** (`packages/core`): Deterministic budget (`maxUsd`, `maxTirionRuns`, `shiftHours`) and kill-switch governor.
+- **Atlas** (`packages/core`, `packages/gates`): Post-merge patrol on `main` that opens an idempotent revert PR if `main` turns red.
+- **Punk Records** (`packages/ledger`): Append-only JSONL ledger + human-readable `night-shift.log` + atomic `.vegapunk/heartbeat.json`.
+
+### Monorepo Layout
+
+```text
+packages/
+  contract/   Shared types, Zod schemas, state machine, ports, pure decide()
+  ledger/     Append-only JSONL ledger, torn-line recovery, log formatter, heartbeat
+  testing/    In-memory port fakes and synthetic scenario builders
+  core/       Shift daemon, Omega per-issue workflow, Edison Tirion adapter, York, watchdog
+  gates/      Real SonarQube/GitHub/worktree/containerized test adapters & gates
+  report/     Deterministic morning report generator
+apps/
+  city/       Egghead City read-only ledger projection
+fixtures/     Synthetic dev ledger (every event marked synthetic:true)
+runs/         Shift outputs (ledger.jsonl + night-shift.log)
+policy/       policy.json limits and neverAutoMerge rules
+```
+
+## Setup & Commands
+
+Prerequisites: **Node.js >= 22.18**, **pnpm**, **Tirion**, and **Omega**.
+
+```bash
+pnpm install
+pnpm build
+pnpm lint
+pnpm test:coverage
+```
+
+### Run the Synthetic Showcase Shift
+
+Runs the real Omega workflow engine and ledger writer against in-memory fakes (all events tagged `synthetic: true`):
+
+```bash
+pnpm vegapunk shift --fake --clean
+```
+
+This writes `runs/fake-s01/ledger.jsonl` and `runs/fake-s01/night-shift.log`.
+
+### Pull-the-Plug Chaos Test
+
+Run the automated multi-process `SIGKILL` crash-and-resume test across all step boundaries and an external mid-flight kill:
+
+```bash
+pnpm vitest run packages/core/src/kill-resume.test.ts
+```
+
+## Honest Design Limits
+
+- **Crash granularity is per-superstep**: Finished steps before a crash never re-execute; the single in-flight step at the instant of a `SIGKILL` re-runs once on resume (all steps are idempotent and checked against real SCM state first, and retries are logged as `step_retried_after_crash`).
+- **Verification is evidence, not mathematical proof**: Passing local tests and SonarQube gates provides auditable evidence (`GateResult` records), while `VULNERABILITY` and `SECURITY_HOTSPOT` issues always route to `NEEDS_HUMAN`.
+- **Deterministic control**: Issue state transitions, `decide()`, and `YorkGovernor` budget/kill-switch stops are pure TypeScript code—no LLM holds merge, push, or PR tools.
 
 ## AI Coding Tools Used
 
-- **Tirion** (primary coding agent)
-- **Antigravity** (initial environment & workspace setup)
+- **Tirion** (primary coding agent for fixes and SonarQube checks)
+- **Antigravity** (monorepo setup, core architecture, and test suite implementation)

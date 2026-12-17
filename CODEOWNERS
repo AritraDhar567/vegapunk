@@ -1,0 +1,9 @@
+# Vegapunk CODEOWNERS
+# Update GitHub usernames when teammates join the repo.
+/packages/contract/   @srinjoy356
+/packages/ledger/     @srinjoy356
+/packages/testing/    @srinjoy356
+/packages/core/       @srinjoy356
+/packages/gates/      @srinjoy356
+/packages/report/     @srinjoy356
+/apps/city/           @srinjoy356

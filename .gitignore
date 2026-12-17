@@ -1,22 +1,28 @@
-# Secrets - NEVER commit
+# Secrets & local planning - NEVER commit
 key.txt
 .env
 .env.*
 !.env.example
+vegapunk-team-brief.txt
 
 # Dependencies & build
 node_modules/
 dist/
 coverage/
 
-# Omega runtime state & local databases
+# Omega & Vegapunk runtime state & local databases
 .omega/
+.vegapunk/
 *.sqlite
 *.sqlite-*
 *.db
 
-# Logs (keep runs/.gitkeep or specific hackathon run logs you want to submit)
+# Demo clips / large binaries
+demo/clips/
+
+# Logs (official submission runs/ folders are explicitly committed)
 *.log
+!runs/**/night-shift.log
 
 # OS / Editor
 .DS_Store

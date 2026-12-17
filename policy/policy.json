@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "shiftHours": 8,
+  "maxIssues": 40,
+  "concurrency": 2,
+  "autoMerge": true,
+  "maxChangedLines": 40,
+  "neverAutoMerge": ["VULNERABILITY", "SECURITY_HOTSPOT"],
+  "budget": {
+    "maxUsd": 25,
+    "maxTirionRuns": 80,
+    "tirionTimeoutMs": 900000
+  },
+  "patrol": {
+    "pollMs": 300000
+  }
+}

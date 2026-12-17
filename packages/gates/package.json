@@ -1,0 +1,15 @@
+{
+  "name": "@vegapunk/gates",
+  "version": "0.1.0",
+  "description": "Real SonarQube, GitHub, Worktree, and containerized TestRunner adapters plus gates and chaos harness (owned by Aritra)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@vegapunk/contract": "workspace:*"
+  }
+}

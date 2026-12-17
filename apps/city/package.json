@@ -1,0 +1,16 @@
+{
+  "name": "@vegapunk/city",
+  "version": "0.1.0",
+  "description": "Egghead City real-time & replayable read-only ledger projection (owned by Sourjya)",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit"
+  },
+  "dependencies": {
+    "@vegapunk/contract": "workspace:*",
+    "@vegapunk/ledger": "workspace:*"
+  }
+}

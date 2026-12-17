@@ -1,0 +1,449 @@
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import {
+  FakePortInRealShiftError,
+  type Policy,
+  type SonarIssue,
+} from "@vegapunk/contract";
+import { readHeartbeat, readLedger } from "@vegapunk/ledger";
+import { createFakePorts, createShowcaseFakePorts } from "@vegapunk/testing";
+import {
+  LockHeldError,
+  TirionFixerAdapter,
+  VegapunkDaemon,
+  YorkGovernor,
+  acquirePidLock,
+  buildTirionPrompt,
+  formatPrBody,
+  parseTirionResultJson,
+  releasePidLock,
+  runWithWatchdog,
+  selectBatch,
+} from "./index.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const d = tempDirs.pop();
+    if (d) {
+      rmSync(d, { recursive: true, force: true });
+    }
+  }
+});
+
+const TEST_POLICY: Policy = {
+  version: 1,
+  shiftHours: 8,
+  maxIssues: 20,
+  concurrency: 2,
+  autoMerge: true,
+  maxChangedLines: 40,
+  neverAutoMerge: ["VULNERABILITY", "SECURITY_HOTSPOT"],
+  budget: {
+    maxUsd: 1,
+    maxTirionRuns: 5,
+    tirionTimeoutMs: 10_000,
+  },
+  patrol: {
+    pollMs: 10,
+  },
+};
+
+describe("core: YorkGovernor", () => {
+  it("enforces USD cap, Tirion run cap, wall-clock window, kill switch, and persists across reload", () => {
+    const stateDir = makeTempDir("vp-york-");
+    const t0 = new Date("2026-12-17T22:00:00+05:30");
+    const york = YorkGovernor.open(stateDir, "s1", TEST_POLICY, t0);
+
+    expect(york.canContinue(t0)).toBe(true);
+    york.recordFixerRun(0.4, t0);
+    expect(york.snapshot(t0).tirionRuns).toBe(1);
+
+    // Reload from disk
+    const york2 = YorkGovernor.open(stateDir, "s1", TEST_POLICY, t0);
+    expect(york2.snapshot(t0).usdSpent).toBeCloseTo(0.4);
+
+    // Exhaust USD
+    const snap = york2.recordFixerRun(0.65, t0);
+    expect(snap.exhausted).toBe(true);
+    expect(york2.canRunFixer(t0)).toBe(false);
+    expect(snap.stoppedReason).toMatch(/USD budget exhausted/);
+
+    // Wall-clock expiry on fresh shift
+    const stateDir2 = makeTempDir("vp-york-time-");
+    const yorkTime = YorkGovernor.open(stateDir2, "s2", TEST_POLICY, t0);
+    const later = new Date(t0.getTime() + 9 * 3_600_000);
+    expect(yorkTime.canContinue(later)).toBe(false);
+    expect(yorkTime.snapshot(later).stoppedReason).toMatch(/Shift window ended/);
+
+    // Manual kill switch
+    const stateDir3 = makeTempDir("vp-york-kill-");
+    const yorkKill = YorkGovernor.open(stateDir3, "s3", TEST_POLICY, t0);
+    yorkKill.triggerKillSwitch("operator emergency stop", t0);
+    expect(yorkKill.canContinue(t0)).toBe(false);
+    expect(yorkKill.snapshot(t0).stoppedReason).toBe("operator emergency stop");
+  });
+});
+
+describe("core: Shaka triage & PR formatting", () => {
+  const issues: SonarIssue[] = [
+    {
+      key: "A1",
+      rule: "ts:S1",
+      type: "CODE_SMELL",
+      severity: "MINOR",
+      file: "a.ts",
+      message: "minor",
+      effortMinutes: 5,
+    },
+    {
+      key: "B1",
+      rule: "ts:S2",
+      type: "BUG",
+      severity: "CRITICAL",
+      file: "b.ts",
+      message: "crit",
+      effortMinutes: 20,
+    },
+    {
+      key: "C1",
+      rule: "ts:S3",
+      type: "BUG",
+      severity: "CRITICAL",
+      file: "c.ts",
+      message: "crit quick",
+      effortMinutes: 10,
+    },
+  ];
+
+  it("prioritizes by severity then effortMinutes and excludes handled keys", () => {
+    const batch = selectBatch(issues, new Set(["B1"]), 5);
+    expect(batch.map((i) => i.key)).toEqual(["C1", "A1"]);
+  });
+
+  it("formats PR body with required trailers", () => {
+    const body = formatPrBody({
+      issue: issues[0]!,
+      shiftId: "s1217",
+      fixSummary: "Removed dead variable",
+    });
+    expect(body).toContain("Vegapunk-Issue: A1");
+    expect(body).toContain("Vegapunk-Shift: s1217");
+  });
+});
+
+describe("core: PID lock", () => {
+  it("detects stale dead PID lock and refuses live lock", () => {
+    const dir = makeTempDir("vp-lock-");
+    const lockPath = join(dir, "shift.pid.lock");
+
+    // Write a lock pointing to a guaranteed-dead PID
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: 999999,
+        shiftId: "old-shift",
+        startedAt: "2026-12-17T01:00:00Z",
+      }),
+      "utf8"
+    );
+
+    const acq = acquirePidLock(lockPath, "new-shift");
+    expect(acq.recoveredFromCrash).toBe(true);
+    expect(acq.previousPid).toBe(999999);
+    expect(acq.previousShiftId).toBe("old-shift");
+
+    // Acquiring with a different live PID inside lock throws LockHeldError
+    // Simulate another live process by writing parent PID (process.ppid)
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.ppid,
+        shiftId: "other-shift",
+        startedAt: "2026-12-17T01:00:00Z",
+      }),
+      "utf8"
+    );
+    expect(() => acquirePidLock(lockPath, "third-shift")).toThrow(LockHeldError);
+
+    // Restore own lock and release cleanly
+    writeFileSync(
+      lockPath,
+      JSON.stringify({
+        pid: process.pid,
+        shiftId: "new-shift",
+        startedAt: "2026-12-17T01:00:00Z",
+      }),
+      "utf8"
+    );
+    releasePidLock(lockPath);
+  });
+});
+
+describe("core: TirionFixerAdapter (Edison)", () => {
+  it("builds prompt, parses result-json with micros and token fallback", () => {
+    const prompt = buildTirionPrompt(
+      {
+        key: "S1",
+        rule: "ts:S1481",
+        type: "CODE_SMELL",
+        severity: "MINOR",
+        file: "src/a.ts",
+        line: 10,
+        message: "unused var",
+        effortMinutes: 5,
+      },
+      1
+    );
+    expect(prompt).toContain("src/a.ts:10");
+
+    const fromMicros = parseTirionResultJson(
+      JSON.stringify({
+        outcome: { status: "completed" },
+        usage: { turn: { input_tokens: 1000, output_tokens: 200, estimated_usd_micros: 12500 } },
+      })
+    );
+    expect(fromMicros.costUsd).toBeCloseTo(0.0125);
+
+    const fromTokens = parseTirionResultJson(
+      JSON.stringify({
+        outcome: { status: "completed" },
+        usage: { turn: { input_tokens: 1_000_000, output_tokens: 0, estimated_usd_micros: null } },
+      }),
+      0.5
+    );
+    expect(fromTokens.costUsd).toBeCloseTo(0.5);
+  });
+
+  it("supervises CLI worker in LocalSandbox(inheritEnv:false) without leaking GitHub/Sonar tokens", async () => {
+    const dir = makeTempDir("vp-edison-");
+    const wt = makeTempDir("vp-edison-wt-");
+    const fakeCli = join(dir, "mock-tirion.mjs");
+    writeFileSync(
+      fakeCli,
+      `
+      import { readFileSync } from "node:fs";
+      const prompt = readFileSync(0, "utf8");
+      const leakedGithub = Boolean(process.env.GITHUB_TOKEN);
+      const leakedSonar = Boolean(process.env.SONAR_TOKEN);
+      const hasNvidia = Boolean(process.env.NVIDIA_API_KEY);
+      process.stdout.write(JSON.stringify({
+        schema_version: 1,
+        session_id: "sess_mock_1",
+        outcome: { status: "completed" },
+        final_text: "prompt=" + prompt.split("\\n")[0] + " gh=" + leakedGithub + " sonar=" + leakedSonar + " nvidia=" + hasNvidia,
+        usage: { turn: { input_tokens: 500, output_tokens: 50, estimated_usd_micros: 2000 } },
+        vortex: { phase: "unavailable" }
+      }));
+      `,
+      "utf8"
+    );
+
+    const prevGh = process.env.GITHUB_TOKEN;
+    const prevSonar = process.env.SONAR_TOKEN;
+    process.env.GITHUB_TOKEN = "ghp_secret_should_not_leak";
+    process.env.SONAR_TOKEN = "sqp_secret_should_not_leak";
+
+    try {
+      const adapter = new TirionFixerAdapter({
+        stateDir: dir,
+        command: process.execPath,
+        baseArgs: [fakeCli],
+        modelEnv: {
+          NVIDIA_API_KEY: "nvapi-only-model-key",
+          GITHUB_TOKEN: "should-be-stripped",
+        },
+        timeoutMs: 10_000,
+      });
+
+      const res = await adapter.fix({
+        issue: {
+          key: "VP-42",
+          rule: "ts:S1481",
+          type: "CODE_SMELL",
+          severity: "MINOR",
+          file: "src/x.ts",
+          message: "unused",
+          effortMinutes: 5,
+        },
+        worktree: wt,
+        attempt: 1,
+      });
+
+      expect(res.ok).toBe(true);
+      expect(res.costUsd).toBeCloseTo(0.002);
+      expect(res.sessionId).toBe("sess_mock_1");
+      expect(res.summary).toContain("gh=false sonar=false nvidia=true");
+
+      const swept = await adapter.sweepStaleSessions();
+      expect(swept).toHaveLength(0);
+      adapter.dispose();
+    } finally {
+      if (prevGh === undefined) delete process.env.GITHUB_TOKEN;
+      else process.env.GITHUB_TOKEN = prevGh;
+      if (prevSonar === undefined) delete process.env.SONAR_TOKEN;
+      else process.env.SONAR_TOKEN = prevSonar;
+    }
+  });
+});
+
+describe("core: VegapunkDaemon", () => {
+  it("refuses fake ports when synthetic is false", () => {
+    const dir = makeTempDir("vp-real-guard-");
+    const ports = createFakePorts();
+    expect(
+      () =>
+        new VegapunkDaemon({
+          shiftId: "real-1",
+          shiftDir: join(dir, "runs"),
+          stateDir: join(dir, ".vegapunk"),
+          policy: TEST_POLICY,
+          ports,
+          synthetic: false,
+        })
+    ).toThrow(FakePortInRealShiftError);
+  });
+
+  it("runs a synthetic shift end-to-end with green merges, rejection, needs-human, and Atlas rollback", async () => {
+    const dir = makeTempDir("vp-daemon-");
+    const shiftDir = join(dir, "runs");
+    const stateDir = join(dir, ".vegapunk");
+    const ports = createShowcaseFakePorts();
+
+    // Flip main red when VP-106 merges so Atlas patrol reverts it
+    const origMerge = ports.scm.mergePullRequest.bind(ports.scm);
+    ports.scm.mergePullRequest = async (prNumber: number) => {
+      await origMerge(prNumber);
+      const pr = ports.scm.snapshot().prs.find((p) => p.number === prNumber);
+      if (pr?.headBranch === "vegapunk/VP-106") {
+        ports.scm.setMainHealth({ ciGreen: false, sonarGateOk: false });
+      }
+    };
+
+    let reportCalled = false;
+    const daemon = new VegapunkDaemon({
+      shiftId: "s-demo",
+      shiftDir,
+      stateDir,
+      policy: { ...TEST_POLICY, concurrency: 1, budget: { maxUsd: 25, maxTirionRuns: 50, tirionTimeoutMs: 10_000 } },
+      ports,
+      synthetic: true,
+      gatePollIntervalMs: 1,
+      heartbeatIntervalMs: 0,
+      patrolTicks: 1,
+      onShiftEnd: async () => {
+        reportCalled = true;
+        return { reportPaths: ["report.md"] };
+      },
+    });
+
+    const summary = await daemon.run();
+    expect(reportCalled).toBe(true);
+    expect(summary.outcomes).toHaveLength(8);
+    expect(summary.rolledBackPrNumbers).toHaveLength(1);
+
+    const byKey = new Map(summary.outcomes.map((o) => [o.issueKey, o]));
+    expect(byKey.get("VP-101")?.finalState).toBe("MERGED");
+    expect(byKey.get("VP-104")?.finalState).toBe("NEEDS_HUMAN");
+    expect(byKey.get("VP-105")?.finalState).toBe("REJECTED");
+
+    const ledger = readLedger(join(shiftDir, "ledger.jsonl"));
+    expect(ledger.every((e) => e.synthetic === true)).toBe(true);
+    expect(ledger.some((e) => e.type === "rollback" && e.agent === "atlas")).toBe(true);
+    expect(ledger.some((e) => e.type === "report_written")).toBe(true);
+    expect(ledger.some((e) => e.type === "shift_ended")).toBe(true);
+
+    const hb = readHeartbeat(join(stateDir, "heartbeat.json"));
+    expect(hb?.shiftId).toBe("s-demo");
+
+    const log = readFileSync(join(shiftDir, "night-shift.log"), "utf8");
+    expect(log).toContain("[SIMULATED]");
+  });
+
+  it("recovers from a stale PID lock on boot and emits crash_detected + shift_resumed", async () => {
+    const dir = makeTempDir("vp-daemon-recover-");
+    const shiftDir = join(dir, "runs");
+    const stateDir = join(dir, ".vegapunk");
+    const ports = createFakePorts([]);
+
+    writeFileSync(
+      join(dir, ".vegapunk-seed"),
+      "ok",
+      "utf8"
+    );
+    // Seed stale PID lock
+    const lockDir = stateDir;
+    const lockPath = join(lockDir, "shift.pid.lock");
+    acquirePidLock(lockPath, "s-recover", ports.clock.now());
+    writeFileSync(
+      lockPath,
+      JSON.stringify({ pid: 999998, shiftId: "s-recover", startedAt: "2026-12-17T22:00:00+05:30" }),
+      "utf8"
+    );
+
+    let swept = false;
+    const daemon = new VegapunkDaemon({
+      shiftId: "s-recover",
+      shiftDir,
+      stateDir,
+      policy: TEST_POLICY,
+      ports,
+      synthetic: true,
+      heartbeatIntervalMs: 0,
+      onBootSweep: async () => {
+        swept = true;
+      },
+    });
+    const summary = await daemon.run();
+    expect(swept).toBe(true);
+    expect(summary.crashDetected).toBe(true);
+    expect(summary.resumed).toBe(true);
+
+    const events = readLedger(join(shiftDir, "ledger.jsonl"));
+    expect(events.some((e) => e.type === "crash_detected")).toBe(true);
+    expect(events.some((e) => e.type === "shift_resumed")).toBe(true);
+  });
+});
+
+describe("core: runWithWatchdog", () => {
+  it("restarts a crashing child process and exits cleanly when child returns 0", async () => {
+    const dir = makeTempDir("vp-watchdog-");
+    const countFile = join(dir, "count.txt");
+    const worker = join(dir, "worker.mjs");
+    writeFileSync(
+      worker,
+      `
+      import { existsSync, readFileSync, writeFileSync } from "node:fs";
+      const file = process.argv[2];
+      const n = existsSync(file) ? Number(readFileSync(file, "utf8")) + 1 : 1;
+      writeFileSync(file, String(n), "utf8");
+      process.exit(n < 2 ? 1 : 0);
+      `,
+      "utf8"
+    );
+
+    const restarts: number[] = [];
+    const res = await runWithWatchdog({
+      command: process.execPath,
+      args: [worker, countFile],
+      cwd: dir,
+      maxRestarts: 3,
+      restartDelayMs: 10,
+      onRestart: (info) => restarts.push(info.attempt),
+    });
+
+    expect(res.restarts).toBe(1);
+    expect(res.lastExitCode).toBe(0);
+    expect(restarts).toEqual([1]);
+    expect(readFileSync(countFile, "utf8")).toBe("2");
+  });
+});
