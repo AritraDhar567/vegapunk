@@ -89,7 +89,7 @@ export class FakeFixer implements FixerPort {
     };
     if (behavior.kind === "hang") {
       await new Promise<void>(() => {
-        // Intentionally never resolves for chaos kill tests
+        setInterval(() => {}, 1_000);
       });
       return { ok: false, summary: "Unreachable hang", costUsd: 0 };
     }

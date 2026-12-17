@@ -1,5 +1,6 @@
 # Secrets & local planning - NEVER commit
 key.txt
+ins.txt
 .env
 .env.*
 !.env.example

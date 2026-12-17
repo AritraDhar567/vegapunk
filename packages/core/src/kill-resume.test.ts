@@ -124,7 +124,7 @@ function createDiskBackedPorts(
         if (hangFix) {
           writeFileSync(join(dir, "fix-started.flag"), "1", "utf8");
           await new Promise<void>(() => {
-            // Hangs for external SIGKILL test
+            setInterval(() => {}, 1_000);
           });
         }
         return base.fixer.fix(req);
@@ -256,7 +256,7 @@ const ports = {
       writeState(st);
       if (hangFix) {
         writeFileSync(join(dir, "fix-started.flag"), "1", "utf8");
-        await new Promise(() => {});
+        await new Promise(() => { setInterval(() => {}, 1_000); });
       }
       return base.fixer.fix(req);
     }
