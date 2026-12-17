@@ -32,7 +32,7 @@ runs/         Shift outputs (ledger.jsonl + night-shift.log)
 policy/       policy.json limits and neverAutoMerge rules
 ```
 
-## Setup & Commands
+## Setup & Commands:
 
 Prerequisites: **Node.js >= 22.18**, **pnpm**, **Tirion**, and **Omega**.
 
