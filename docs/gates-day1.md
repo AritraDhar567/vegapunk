@@ -66,8 +66,13 @@ Sourjya's handoff (`docs/target-handoff.md` and `docs/spikes.md`) targets `https
   - Zero host secret env variables passed (`assertNoSecretsInContainerEnv`).
 - **Host-side result collection**: Exit code and stdout/stderr are captured by the host process outside the container, completely decoupled from container network permissions.
 
-### Current Limitations / Blockers
-- **Local Docker daemon unavailable during Day 1 run**: `docker` CLI (`29.7.2`) is installed, but the Docker Desktop Linux engine (`//./pipe/dockerDesktopLinuxEngine`) was not running. Consequently, image build and `--network=none` runtime isolation have **not** been executed or verified yet and remain pending until Docker Desktop is started against a local clone of `Sourjya-Saha/marked`.
+### Verification Status
+- Verified locally with Docker Desktop (`29.7.2`) against a clean clone of `Sourjya-Saha/marked` (`master`):
+  - `docker build` succeeded with `npm ci` pre-installing dependencies into `/opt/target-deps`.
+  - Outbound `fetch('https://example.com')` failed as expected under `--network=none`.
+  - Writes to `/workspace` failed with `Read-only file system` (`:ro` mount).
+  - Container environment contained zero host secrets.
+  - Full `npm test` (`build:docs`, `test:specs`, `test:unit` 425/425, `test:umd`, `test:cjs`, `test:types` via `attw -P`, `test:lint`) passed inside `--network=none` (`HOME=/tmp` and `npm_config_cache=/tmp/.npm` allow `npm pack` under `--read-only`).
 
 ---
 
@@ -80,8 +85,11 @@ From `docs/target-handoff.md`:
 - **Open Issues**: `119` (`Security: 9`, `Reliability: 94`, `Maintainability: 16`, `Hotspots: 0`)
 - **Spike S3 Measured Timing**: `~1 minute via Automatic Analysis (no CI scan workflow needed)`
 
+> [!WARNING]
+> **Automatic Analysis vs CI-Based Analysis Discrepancy**: Spike S3 measured `~1 minute` using SonarQube Cloud **Automatic Analysis** on `Sourjya-Saha/marked`. However, the team brief (Section 5.2) requires **CI-based analysis** when coverage import is needed, because Automatic Analysis does not import `lcov` coverage reports. A CI-based Sonar scan workflow on the target fork may take longer than 1 minute; the current `180_000 ms` timeout is retained unchanged until a real CI-based S3 timing measurement is collected.
+
 ### Timeout Sizing Decision (`packages/gates/src/poller-config.ts`)
-- **Baseline**: `S3_MEASURED_PR_GATE_MS = 60_000` (1 minute).
+- **Baseline**: `S3_MEASURED_PR_GATE_MS = 60_000` (1 minute, Automatic Analysis).
 - **Selected Default**: `DEFAULT_SONAR_POLL_INTERVAL_MS = 5_000` (5s) and `DEFAULT_SONAR_GATE_TIMEOUT_MS = 180_000` (3 minutes, `maxAttempts = 36`), matching the workflow defaults in `packages/core/src/issue-workflow.ts`.
-- **Rationale**: Provides 3x headroom over the ~60s Automatic Analysis baseline to accommodate SonarCloud queue jitter and concurrent PRs (`policy.concurrency = 2`), while remaining overridable via `SONAR_GATE_POLL_INTERVAL_MS` and `SONAR_GATE_TIMEOUT_MS`.
+- **Rationale**: Provides 3x headroom over the ~60s Automatic Analysis baseline to accommodate queue jitter and concurrent PRs (`policy.concurrency = 2`), while remaining overridable via `SONAR_GATE_POLL_INTERVAL_MS` and `SONAR_GATE_TIMEOUT_MS` if switching the target fork to CI-based analysis increases latency.
 - **Failure / Timeout Safety**: `resolvePollerTimeoutGateStatus` ensures that polling timeout on `PENDING` or `NONE` always maps to `"inconclusive"` (never `"pass"`/`"OK"`), so `decide()` routes timed-out PRs to `NEEDS_HUMAN`.
