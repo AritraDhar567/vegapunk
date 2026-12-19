@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -67,14 +68,14 @@ const CHAOS_ISSUE: SonarIssue = {
 
 const SONAR_TEST_CONFIG: SonarAdapterConfig = {
   baseUrl: "https://sonarcloud.io",
-  token: "chaos_sonar_secret_token",
+  token: `sim-${randomUUID()}`,
   projectKey: "Sourjya-Saha_marked",
   timeoutMs: 2_000,
 };
 
 const GH_TEST_CONFIG: GitHubAdapterConfig = {
   apiBaseUrl: "https://api.github.com",
-  token: "chaos_github_secret_token",
+  token: `sim-${randomUUID()}`,
   owner: "Sourjya-Saha",
   repo: "marked",
   defaultBranch: "master",
@@ -149,7 +150,7 @@ export async function runRealAdapterChaosMatrix(): Promise<ChaosMatrixReport> {
       });
       const res = await gate.run({
         issue: CHAOS_ISSUE,
-        worktree: "/tmp/wt",
+        worktree: join(tmpdir(), "wt"),
         prNumber: 1,
         policy: CHAOS_POLICY,
       });
@@ -193,7 +194,7 @@ export async function runRealAdapterChaosMatrix(): Promise<ChaosMatrixReport> {
       });
       const gateRes = await gate.run({
         issue: CHAOS_ISSUE,
-        worktree: "/tmp/wt",
+        worktree: join(tmpdir(), "wt"),
         prNumber: 2,
         policy: CHAOS_POLICY,
       });
@@ -573,7 +574,7 @@ export async function runRealAdapterChaosMatrix(): Promise<ChaosMatrixReport> {
       const pipeline = await evaluateFullGatePipeline({
         ctx: {
           issue: CHAOS_ISSUE,
-          worktree: "/tmp/wt",
+          worktree: join(tmpdir(), "wt"),
           prNumber: 77,
           policy: CHAOS_POLICY,
         },
