@@ -821,4 +821,39 @@ describe("core: VegapunkDaemon graceful stop & shaka rationale", () => {
     expect(byKey.get("POLL-OK")?.finalState).toBe("MERGED");
     expect(byKey.get("MISMATCH")?.finalState).toBe("NEEDS_HUMAN");
   });
+
+  it("classifies QualityPort exceptions in vp_sonar_gate as inconclusive NEEDS_HUMAN", async () => {
+    const dir = makeTempDir("vp-sonar-err-");
+    const ports = createFakePorts([
+      {
+        key: "SONAR-ERR",
+        rule: "ts:S2310",
+        type: "CODE_SMELL",
+        severity: "MAJOR",
+        file: "src/helpers.ts",
+        message: "Remove assignment",
+        effortMinutes: 5,
+      },
+    ]);
+    ports.quality.pullRequestGate = async () => {
+      throw new Error("SonarCloud HTTP 429 rate limited");
+    };
+
+    const daemon = new VegapunkDaemon({
+      shiftId: "sonar-err",
+      shiftDir: join(dir, "shift"),
+      stateDir: join(dir, "state"),
+      policy: { ...TEST_POLICY, concurrency: 1 },
+      ports,
+      synthetic: true,
+      gatePollIntervalMs: 1,
+      gatePollMaxAttempts: 2,
+      heartbeatIntervalMs: 0,
+      patrolTicks: 0,
+    });
+
+    const summary = await daemon.run();
+    expect(summary.outcomes[0]?.finalState).toBe("NEEDS_HUMAN");
+    expect(ports.scm.snapshot().labels[101]).toContain("needs-human");
+  });
 });
