@@ -1,11 +1,17 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { GitHubAdapterConfig } from "./config.js";
 import {
+  AdapterCommandError,
+  AdapterConfigError,
   AdapterHttpError,
-  AdapterNotImplementedError,
   AdapterParseError,
 } from "./errors.js";
-import { GitHubScmAdapter } from "./github.js";
+import type { CommandExecutor } from "./exec.js";
+import { GitHubScmAdapter, assertSafeFeatureBranch } from "./github.js";
 import type { FetchLike } from "./http.js";
 
 const TEST_GH_CONFIG: GitHubAdapterConfig = {
@@ -17,14 +23,18 @@ const TEST_GH_CONFIG: GitHubAdapterConfig = {
   timeoutMs: 5_000,
 };
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(
+  body: unknown,
+  status = 200,
+  headers: Record<string, string> = {}
+): Response {
   return new Response(JSON.stringify(body), {
     status,
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", ...headers },
   });
 }
 
-describe("github scm adapter scaffold", () => {
+describe("github scm adapter", () => {
   it("finds open, merged, and closed pull requests by head branch", async () => {
     const urls: string[] = [];
     const fetchImpl: FetchLike = async (input, init) => {
@@ -61,22 +71,25 @@ describe("github scm adapter scaffold", () => {
     await expect(scm.findPullRequest("  ")).resolves.toBeNull();
   });
 
-  it("handles GitHub HTTP failures without leaking tokens", async () => {
+  it("handles GitHub HTTP failures and rate limits without leaking tokens", async () => {
     const fetchImpl: FetchLike = async () =>
-      new Response("Bad credentials github_pat_secret_987654", {
-        status: 401,
-        statusText: "Unauthorized",
+      new Response("Rate limit exceeded for github_pat_secret_987654", {
+        status: 429,
+        statusText: "Too Many Requests",
+        headers: { "Retry-After": "45" },
       });
     const scm = new GitHubScmAdapter({ config: TEST_GH_CONFIG, fetchImpl });
 
-    await expect(scm.findPullRequest("vegapunk/VP-1")).rejects.toThrow(
-      AdapterHttpError
-    );
     try {
       await scm.findPullRequest("vegapunk/VP-1");
+      expect.unreachable("should have thrown");
     } catch (err) {
-      expect((err as Error).message).not.toContain("github_pat_secret_987654");
-      expect((err as Error).message).toContain("***");
+      expect(err).toBeInstanceOf(AdapterHttpError);
+      const httpErr = err as AdapterHttpError;
+      expect(httpErr.rateLimited).toBe(true);
+      expect(httpErr.retryAfterSeconds).toBe(45);
+      expect(httpErr.message).not.toContain("github_pat_secret_987654");
+      expect(httpErr.message).toContain("***");
     }
   });
 
@@ -123,7 +136,11 @@ describe("github scm adapter scaffold", () => {
           total_count: 2,
           check_runs: [
             { name: "CI", status: "completed", conclusion: "success" },
-            { name: "SonarCloud Code Analysis", status: "completed", conclusion: "success" },
+            {
+              name: "SonarCloud Code Analysis",
+              status: "completed",
+              conclusion: "success",
+            },
           ],
         });
       }
@@ -144,7 +161,11 @@ describe("github scm adapter scaffold", () => {
           total_count: 2,
           check_runs: [
             { name: "CI", status: "completed", conclusion: "success" },
-            { name: "SonarCloud Code Analysis", status: "completed", conclusion: "failure" },
+            {
+              name: "SonarCloud Code Analysis",
+              status: "completed",
+              conclusion: "failure",
+            },
           ],
         });
       }
@@ -160,26 +181,259 @@ describe("github scm adapter scaffold", () => {
     });
   });
 
-  it("explicitly rejects Day 2 mutating ScmPort operations during Day 1", async () => {
-    const scm = new GitHubScmAdapter({
-      config: TEST_GH_CONFIG,
-      fetchImpl: async () => jsonResponse([]),
-    });
+  it("opens PR idempotently (returns existing PR or recovers from 422 race)", async () => {
+    let postCalls = 0;
+    let findCalls = 0;
+    const fetchImpl: FetchLike = async (input, init) => {
+      const method = init?.method ?? "GET";
+      if (method === "GET" && String(input).includes("/pulls?")) {
+        findCalls += 1;
+        if (findCalls === 1) {
+          return jsonResponse([]);
+        }
+        return jsonResponse([
+          {
+            number: 77,
+            html_url: "https://github.com/Sourjya-Saha/marked/pull/77",
+            state: "open",
+            head: { ref: "vegapunk/VP-77" },
+          },
+        ]);
+      }
+      if (method === "POST" && String(input).endsWith("/pulls")) {
+        postCalls += 1;
+        return jsonResponse({ message: "A pull request already exists" }, 422);
+      }
+      throw new Error(`Unexpected call: ${method} ${String(input)}`);
+    };
 
-    await expect(scm.pushBranch("/tmp/wt", "vegapunk/VP-1")).rejects.toThrow(
-      AdapterNotImplementedError
+    const scm = new GitHubScmAdapter({ config: TEST_GH_CONFIG, fetchImpl });
+    const pr = await scm.openPullRequest("vegapunk/VP-77", "Title", "Body");
+    expect(pr.number).toBe(77);
+    expect(postCalls).toBe(1);
+
+    const reused = await scm.openPullRequest("vegapunk/VP-77", "Title", "Body");
+    expect(reused.number).toBe(77);
+    expect(postCalls).toBe(1);
+  });
+
+  it("merges PRs idempotently, rejects closed PRs, and applies labels", async () => {
+    let prState: "open" | "merged" | "closed" = "open";
+    let mergeCalls = 0;
+    let labelPayload: unknown = null;
+
+    const fetchImpl: FetchLike = async (input, init) => {
+      const url = String(input);
+      const method = init?.method ?? "GET";
+      if (method === "GET" && url.endsWith("/pulls/12")) {
+        return jsonResponse({
+          number: 12,
+          html_url: "https://github.com/Sourjya-Saha/marked/pull/12",
+          state: prState === "merged" ? "closed" : prState,
+          merged: prState === "merged",
+          merged_at: prState === "merged" ? "2026-12-19T00:00:00Z" : null,
+          head: { ref: "vegapunk/VP-12" },
+        });
+      }
+      if (method === "PUT" && url.endsWith("/pulls/12/merge")) {
+        mergeCalls += 1;
+        prState = "merged";
+        return jsonResponse({ merged: true, sha: "abc" });
+      }
+      if (method === "POST" && url.endsWith("/issues/12/labels")) {
+        labelPayload = JSON.parse(String(init?.body));
+        return jsonResponse([{ name: "needs-human" }]);
+      }
+      throw new Error(`Unexpected call: ${method} ${url}`);
+    };
+
+    const scm = new GitHubScmAdapter({ config: TEST_GH_CONFIG, fetchImpl });
+    await scm.mergePullRequest(12);
+    await scm.mergePullRequest(12);
+    expect(mergeCalls).toBe(1);
+
+    await scm.labelPullRequest(12, "needs-human");
+    expect(labelPayload).toEqual({ labels: ["needs-human"] });
+
+    prState = "closed";
+    await expect(scm.mergePullRequest(12)).rejects.toThrow(AdapterHttpError);
+  });
+
+  it("rejects unsafe or protected branch names and sanitizes git errors", async () => {
+    expect(() => assertSafeFeatureBranch("master", "master")).toThrow(
+      AdapterConfigError
     );
-    await expect(
-      scm.openPullRequest("vegapunk/VP-1", "title", "body")
-    ).rejects.toThrow(AdapterNotImplementedError);
-    await expect(scm.mergePullRequest(1)).rejects.toThrow(
-      AdapterNotImplementedError
+    expect(() => assertSafeFeatureBranch("main", "master")).toThrow(
+      AdapterConfigError
     );
-    await expect(scm.labelPullRequest(1, "needs-human")).rejects.toThrow(
-      AdapterNotImplementedError
+    expect(() => assertSafeFeatureBranch("vegapunk/../oops", "master")).toThrow(
+      AdapterConfigError
     );
-    await expect(scm.revertMerged(1)).rejects.toThrow(
-      AdapterNotImplementedError
-    );
+
+    const tempWt = mkdtempSync(join(tmpdir(), "vp-scm-wt-"));
+    try {
+      const failingExec: CommandExecutor = async (req) => {
+        if (req.args.includes("push")) {
+          return {
+            exitCode: 1,
+            stdout: "",
+            stderr: `fatal: auth failed for ${TEST_GH_CONFIG.token}`,
+            durationMs: 10,
+            timedOut: false,
+          };
+        }
+        if (req.args.includes("rev-parse")) {
+          return {
+            exitCode: 0,
+            stdout: "deadbeef1234",
+            stderr: "",
+            durationMs: 2,
+            timedOut: false,
+          };
+        }
+        return {
+          exitCode: 0,
+          stdout: "",
+          stderr: "",
+          durationMs: 2,
+          timedOut: false,
+        };
+      };
+
+      const scm = new GitHubScmAdapter({
+        config: TEST_GH_CONFIG,
+        fetchImpl: async () => jsonResponse([]),
+        execImpl: failingExec,
+      });
+
+      try {
+        await scm.pushBranch(tempWt, "vegapunk/VP-99");
+        expect.unreachable("should have thrown");
+      } catch (err) {
+        expect(err).toBeInstanceOf(AdapterCommandError);
+        expect((err as Error).message).not.toContain(TEST_GH_CONFIG.token);
+        expect((err as Error).message).toContain("***");
+      }
+    } finally {
+      rmSync(tempWt, { recursive: true, force: true });
+    }
+  });
+
+  it("pushes commits idempotently and reverts merged PRs against a real bare git remote", async () => {
+    const sandbox = mkdtempSync(join(tmpdir(), "vp-scm-bare-"));
+    try {
+      const bareRepo = join(sandbox, "remote.git");
+      const seedRepo = join(sandbox, "seed");
+      execFileSync("git", ["init", "--bare", "--initial-branch=master", bareRepo], {
+        stdio: "ignore",
+      });
+      execFileSync("git", ["clone", bareRepo, seedRepo], { stdio: "ignore" });
+      execFileSync("git", ["-C", seedRepo, "config", "user.name", "Test"], {
+        stdio: "ignore",
+      });
+      execFileSync("git", ["-C", seedRepo, "config", "user.email", "test@example.com"], {
+        stdio: "ignore",
+      });
+      writeFileSync(join(seedRepo, "app.ts"), "export const x = 1;\n");
+      execFileSync("git", ["-C", seedRepo, "add", "."], { stdio: "ignore" });
+      execFileSync("git", ["-C", seedRepo, "commit", "-m", "init"], {
+        stdio: "ignore",
+      });
+      execFileSync("git", ["-C", seedRepo, "push", "origin", "HEAD:refs/heads/master"], {
+        stdio: "ignore",
+      });
+
+      // Make a local fix in seedRepo and pushBranch idempotently
+      writeFileSync(join(seedRepo, "app.ts"), "export const x = 2;\n");
+
+      let revertMerged = false;
+      let mergeCommitSha = "";
+
+      const fetchImpl: FetchLike = async (input, init) => {
+        const url = String(input);
+        const method = init?.method ?? "GET";
+        if (method === "GET" && url.includes("/pulls/10")) {
+          return jsonResponse({
+            number: 10,
+            html_url: "https://github.com/Sourjya-Saha/marked/pull/10",
+            state: "closed",
+            merged: true,
+            merged_at: "2026-12-19T01:00:00Z",
+            merge_commit_sha: mergeCommitSha,
+            head: { ref: "vegapunk/VP-10" },
+          });
+        }
+        if (method === "GET" && url.includes("/pulls?")) {
+          if (revertMerged && url.includes("vegapunk%2Frevert-VP-10")) {
+            return jsonResponse([
+              {
+                number: 11,
+                html_url: "https://github.com/Sourjya-Saha/marked/pull/11",
+                state: "closed",
+                merged: true,
+                merged_at: "2026-12-19T01:05:00Z",
+                head: { ref: "vegapunk/revert-VP-10" },
+              },
+            ]);
+          }
+          return jsonResponse([]);
+        }
+        if (method === "POST" && url.endsWith("/pulls")) {
+          return jsonResponse({
+            number: 11,
+            html_url: "https://github.com/Sourjya-Saha/marked/pull/11",
+            state: "open",
+            head: { ref: "vegapunk/revert-VP-10" },
+          });
+        }
+        if (method === "GET" && url.endsWith("/pulls/11")) {
+          return jsonResponse({
+            number: 11,
+            html_url: "https://github.com/Sourjya-Saha/marked/pull/11",
+            state: "open",
+            head: { ref: "vegapunk/revert-VP-10" },
+          });
+        }
+        if (method === "PUT" && url.endsWith("/pulls/11/merge")) {
+          revertMerged = true;
+          return jsonResponse({ merged: true });
+        }
+        throw new Error(`Unexpected call: ${method} ${url}`);
+      };
+
+      const scm = new GitHubScmAdapter({
+        config: TEST_GH_CONFIG,
+        fetchImpl,
+        remoteUrl: bareRepo,
+        shiftId: "s-day2",
+      });
+
+      const pushed1 = await scm.pushBranch(seedRepo, "vegapunk/VP-10");
+      const pushed2 = await scm.pushBranch(seedRepo, "vegapunk/VP-10");
+      expect(pushed1.commitSha).toMatch(/^[0-9a-f]{40}$/);
+      expect(pushed2.commitSha).toBe(pushed1.commitSha);
+
+      // Simulate squash merge onto master so revertMerged has a real commit to revert
+      execFileSync(
+        "git",
+        ["-C", seedRepo, "push", bareRepo, `${pushed1.commitSha}:refs/heads/master`],
+        { stdio: "ignore" }
+      );
+      mergeCommitSha = pushed1.commitSha;
+
+      const revertPr = await scm.revertMerged(10);
+      expect(revertPr).toEqual({
+        number: 11,
+        url: "https://github.com/Sourjya-Saha/marked/pull/11",
+        headBranch: "vegapunk/revert-VP-10",
+        state: "merged",
+      });
+
+      // Second revert call is idempotent and returns existing revert PR
+      const revertAgain = await scm.revertMerged(10);
+      expect(revertAgain.number).toBe(11);
+    } finally {
+      rmSync(sandbox, { recursive: true, force: true });
+    }
   });
 });

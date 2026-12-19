@@ -1,11 +1,28 @@
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { PullRequest, ScmPort } from "@vegapunk/contract";
 import type { GitHubAdapterConfig } from "./config.js";
-import { AdapterNotImplementedError, AdapterParseError } from "./errors.js";
+import {
+  AdapterCommandError,
+  AdapterConfigError,
+  AdapterHttpError,
+  AdapterParseError,
+} from "./errors.js";
+import { execCommand, type CommandExecutor } from "./exec.js";
 import { requestJson, type FetchLike } from "./http.js";
 
 export interface GitHubClientDeps {
   config: GitHubAdapterConfig;
   fetchImpl?: FetchLike;
+  execImpl?: CommandExecutor;
+  gitBinary?: string;
+  /** Optional git remote URL override (useful for local bare-repo tests). */
+  remoteUrl?: string;
+  authorName?: string;
+  authorEmail?: string;
+  shiftId?: string;
+  autoMergeRevert?: boolean;
 }
 
 interface RawGitHubPullRequest {
@@ -13,6 +30,8 @@ interface RawGitHubPullRequest {
   html_url?: unknown;
   state?: unknown;
   merged_at?: unknown;
+  merged?: unknown;
+  merge_commit_sha?: unknown;
   head?: {
     ref?: unknown;
   };
@@ -63,7 +82,10 @@ function mapPullRequest(raw: unknown): PullRequest {
   }
 
   let state: PullRequest["state"];
-  if (typeof pr.merged_at === "string" && pr.merged_at.length > 0) {
+  if (
+    pr.merged === true ||
+    (typeof pr.merged_at === "string" && pr.merged_at.length > 0)
+  ) {
     state = "merged";
   } else if (pr.state === "open" || pr.state === "closed") {
     state = pr.state;
@@ -82,6 +104,44 @@ function mapPullRequest(raw: unknown): PullRequest {
   };
 }
 
+/** Validates a git branch name and blocks direct pushes to the default branch. */
+export function assertSafeFeatureBranch(
+  branch: string,
+  defaultBranch: string
+): string {
+  const trimmed = branch.trim();
+  if (!trimmed) {
+    throw new AdapterConfigError("Branch name must not be empty.");
+  }
+  if (
+    trimmed === defaultBranch ||
+    trimmed === "main" ||
+    trimmed === "master"
+  ) {
+    throw new AdapterConfigError(
+      `Refusing to push directly to protected branch '${trimmed}'.`
+    );
+  }
+  if (
+    trimmed.startsWith("-") ||
+    trimmed.startsWith("/") ||
+    trimmed.endsWith("/") ||
+    trimmed.endsWith(".lock") ||
+    trimmed.includes("..") ||
+    trimmed.includes("@{") ||
+    trimmed.includes("\\")
+  ) {
+    throw new AdapterConfigError(`Unsafe git branch name '${trimmed}'.`);
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 32 || code === 127 || "~^:?*[".includes(trimmed[i] ?? "")) {
+      throw new AdapterConfigError(`Invalid character in git branch '${trimmed}'.`);
+    }
+  }
+  return trimmed;
+}
+
 const PASSING_CONCLUSIONS = new Set(["success", "neutral", "skipped"]);
 
 /** Shared HTTP client for GitHub REST API v3 endpoints scoped to the target fork. */
@@ -96,6 +156,22 @@ export class GitHubApiClient {
 
   get defaultBranch(): string {
     return this.config.defaultBranch;
+  }
+
+  get owner(): string {
+    return this.config.owner;
+  }
+
+  get repo(): string {
+    return this.config.repo;
+  }
+
+  get token(): string {
+    return this.config.token;
+  }
+
+  get timeoutMs(): number {
+    return this.config.timeoutMs;
   }
 
   private buildHeaders(): Record<string, string> {
@@ -135,6 +211,102 @@ export class GitHubApiClient {
       );
     }
     return data.map(mapPullRequest);
+  }
+
+  async getPullRequest(
+    prNumber: number
+  ): Promise<PullRequest & { mergeCommitSha?: string }> {
+    const url = this.repoUrl(`/pulls/${prNumber}`);
+    const { data } = await requestJson<unknown>({
+      adapter: "GitHub",
+      url,
+      headers: this.buildHeaders(),
+      timeoutMs: this.config.timeoutMs,
+      fetchImpl: this.fetchImpl,
+      secrets: [this.config.token],
+    });
+    const mapped = mapPullRequest(data);
+    const raw = data as RawGitHubPullRequest;
+    const mergeCommitSha =
+      typeof raw.merge_commit_sha === "string" && raw.merge_commit_sha.length > 0
+        ? raw.merge_commit_sha
+        : undefined;
+    return { ...mapped, ...(mergeCommitSha ? { mergeCommitSha } : {}) };
+  }
+
+  async createPullRequest(params: {
+    branch: string;
+    title: string;
+    body: string;
+  }): Promise<PullRequest> {
+    const url = this.repoUrl("/pulls");
+    const { data } = await requestJson<unknown>({
+      adapter: "GitHub",
+      method: "POST",
+      url,
+      headers: {
+        ...this.buildHeaders(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        title: params.title,
+        head: params.branch,
+        base: this.config.defaultBranch,
+        body: params.body,
+      }),
+      timeoutMs: this.config.timeoutMs,
+      fetchImpl: this.fetchImpl,
+      secrets: [this.config.token],
+    });
+    return mapPullRequest(data);
+  }
+
+  async mergePullRequest(prNumber: number): Promise<void> {
+    const url = this.repoUrl(`/pulls/${prNumber}/merge`);
+    const { data } = await requestJson<unknown>({
+      adapter: "GitHub",
+      method: "PUT",
+      url,
+      headers: {
+        ...this.buildHeaders(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        merge_method: "squash",
+      }),
+      timeoutMs: this.config.timeoutMs,
+      fetchImpl: this.fetchImpl,
+      secrets: [this.config.token],
+    });
+    if (!isRecord(data) || data.merged !== true) {
+      throw new AdapterParseError(
+        "GitHub",
+        `Expected { merged: true } from PUT /pulls/${prNumber}/merge.`
+      );
+    }
+  }
+
+  async addLabels(prNumber: number, labels: readonly string[]): Promise<void> {
+    const url = this.repoUrl(`/issues/${prNumber}/labels`);
+    const { data } = await requestJson<unknown>({
+      adapter: "GitHub",
+      method: "POST",
+      url,
+      headers: {
+        ...this.buildHeaders(),
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ labels }),
+      timeoutMs: this.config.timeoutMs,
+      fetchImpl: this.fetchImpl,
+      secrets: [this.config.token],
+    });
+    if (!Array.isArray(data)) {
+      throw new AdapterParseError(
+        "GitHub",
+        `Expected label array from POST /issues/${prNumber}/labels.`
+      );
+    }
   }
 
   async getRefHealth(ref: string): Promise<{
@@ -242,17 +414,84 @@ export class GitHubApiClient {
 }
 
 /**
- * Day 1 ScmPort adapter scaffold backed by GitHub REST APIs for read/lookup operations.
- * Mutating and git-CLI ScmPort methods remain explicitly deferred to Day 2.
+ * Full Day 2 ScmPort adapter backed by GitHub REST APIs and authenticated git CLI.
+ * Operations are idempotent and avoid leaking tokens in remotes, logs, or errors.
  */
 export class GitHubScmAdapter implements ScmPort {
   private readonly client: GitHubApiClient;
+  private readonly execImpl: CommandExecutor;
+  private readonly gitBinary: string;
+  private readonly remoteUrl: string;
+  private readonly authorName: string;
+  private readonly authorEmail: string;
+  private readonly shiftId?: string;
+  private readonly autoMergeRevert: boolean;
 
-  constructor(depsOrClient: GitHubClientDeps | GitHubApiClient) {
-    this.client =
-      depsOrClient instanceof GitHubApiClient
-        ? depsOrClient
-        : new GitHubApiClient(depsOrClient);
+  constructor(deps: GitHubClientDeps) {
+    this.client = new GitHubApiClient(deps);
+    this.execImpl = deps.execImpl ?? execCommand;
+    this.gitBinary = deps.gitBinary ?? "git";
+    this.remoteUrl =
+      deps.remoteUrl ??
+      `https://github.com/${deps.config.owner}/${deps.config.repo}.git`;
+    this.authorName = deps.authorName ?? "Vegapunk Bot";
+    this.authorEmail =
+      deps.authorEmail ?? "vegapunk-bot@users.noreply.github.com";
+    this.shiftId = deps.shiftId;
+    this.autoMergeRevert = deps.autoMergeRevert ?? true;
+  }
+
+  private buildGitSecrets(): string[] {
+    const basicAuth = Buffer.from(
+      `x-access-token:${this.client.token}`,
+      "utf8"
+    ).toString("base64");
+    return [this.client.token, basicAuth];
+  }
+
+  private buildAuthGitConfigArgs(): string[] {
+    if (!this.remoteUrl.startsWith("http://") && !this.remoteUrl.startsWith("https://")) {
+      return [];
+    }
+    const origin = new URL(this.remoteUrl).origin;
+    const basicAuth = Buffer.from(
+      `x-access-token:${this.client.token}`,
+      "utf8"
+    ).toString("base64");
+    return [
+      "-c",
+      `http.${origin}/.extraheader=AUTHORIZATION: basic ${basicAuth}`,
+    ];
+  }
+
+  private async runGit(
+    args: readonly string[],
+    cwd?: string,
+    authenticated = false
+  ): Promise<string> {
+    const fullArgs = authenticated
+      ? [...this.buildAuthGitConfigArgs(), ...args]
+      : [...args];
+    const secrets = authenticated ? this.buildGitSecrets() : [this.client.token];
+    const res = await this.execImpl({
+      command: this.gitBinary,
+      args: fullArgs,
+      cwd,
+      env: { GIT_TERMINAL_PROMPT: "0" },
+      timeoutMs: Math.max(this.client.timeoutMs, 30_000),
+      secrets,
+    });
+    if (res.exitCode !== 0 || res.timedOut) {
+      throw new AdapterCommandError({
+        adapter: "GitHubScm",
+        command: `git ${args[0] ?? ""}`.trim(),
+        exitCode: res.exitCode,
+        stderr: res.stderr || res.stdout,
+        timedOut: res.timedOut,
+        secrets,
+      });
+    }
+    return res.stdout.trim();
   }
 
   async findPullRequest(headBranch: string): Promise<PullRequest | null> {
@@ -260,37 +499,234 @@ export class GitHubScmAdapter implements ScmPort {
       return null;
     }
     const matches = await this.client.findPullRequestsByHead(headBranch);
-    return matches[0] ?? null;
+    const openMatch = matches.find((m) => m.state === "open");
+    if (openMatch) {
+      return openMatch;
+    }
+    const mergedMatch = matches.find((m) => m.state === "merged");
+    return mergedMatch ?? matches[0] ?? null;
+  }
+
+  async pushBranch(
+    worktree: string,
+    branch: string
+  ): Promise<{ commitSha: string }> {
+    const safeBranch = assertSafeFeatureBranch(branch, this.client.defaultBranch);
+    if (!worktree.trim() || !existsSync(worktree)) {
+      throw new AdapterConfigError(
+        `Worktree directory does not exist for pushBranch: '${worktree}'.`
+      );
+    }
+
+    await this.runGit(["-C", worktree, "add", "-A"]);
+    const statusOut = await this.runGit(["-C", worktree, "status", "--porcelain"]);
+    if (statusOut.length > 0) {
+      const issueKey = safeBranch.startsWith("vegapunk/")
+        ? safeBranch.slice("vegapunk/".length)
+        : safeBranch;
+      const commitArgs = [
+        "-C",
+        worktree,
+        "-c",
+        `user.name=${this.authorName}`,
+        "-c",
+        `user.email=${this.authorEmail}`,
+        "commit",
+        "-m",
+        `fix(${issueKey}): automated Vegapunk remediation`,
+        "-m",
+        `Vegapunk-Issue: ${issueKey}`,
+      ];
+      if (this.shiftId) {
+        commitArgs.push("-m", `Vegapunk-Shift: ${this.shiftId}`);
+      }
+      await this.runGit(commitArgs);
+    }
+
+    const commitSha = await this.runGit(["-C", worktree, "rev-parse", "HEAD"]);
+    await this.runGit(
+      ["-C", worktree, "push", this.remoteUrl, `HEAD:refs/heads/${safeBranch}`],
+      undefined,
+      true
+    );
+    return { commitSha };
+  }
+
+  async openPullRequest(
+    branch: string,
+    title: string,
+    body: string
+  ): Promise<PullRequest> {
+    const safeBranch = assertSafeFeatureBranch(branch, this.client.defaultBranch);
+    const existing = await this.findPullRequest(safeBranch);
+    if (existing) {
+      return existing;
+    }
+
+    try {
+      return await this.client.createPullRequest({
+        branch: safeBranch,
+        title,
+        body,
+      });
+    } catch (err) {
+      if (err instanceof AdapterHttpError && err.status === 422) {
+        const raceExisting = await this.findPullRequest(safeBranch);
+        if (raceExisting) {
+          return raceExisting;
+        }
+      }
+      throw err;
+    }
+  }
+
+  async mergePullRequest(prNumber: number): Promise<void> {
+    const pr = await this.client.getPullRequest(prNumber);
+    if (pr.state === "merged") {
+      return;
+    }
+    if (pr.state === "closed") {
+      throw new AdapterHttpError({
+        adapter: "GitHub",
+        status: 409,
+        statusText: "Conflict",
+        url: `pulls/${prNumber}/merge`,
+        bodySnippet: `Cannot merge closed pull request #${prNumber}.`,
+      });
+    }
+
+    try {
+      await this.client.mergePullRequest(prNumber);
+    } catch (err) {
+      if (
+        err instanceof AdapterHttpError &&
+        (err.status === 405 || err.status === 409)
+      ) {
+        const rechecked = await this.client.getPullRequest(prNumber);
+        if (rechecked.state === "merged") {
+          return;
+        }
+      }
+      throw err;
+    }
+  }
+
+  async labelPullRequest(prNumber: number, label: string): Promise<void> {
+    const cleanLabel = label.trim();
+    if (!cleanLabel) {
+      throw new AdapterConfigError("Pull request label must not be empty.");
+    }
+    await this.client.addLabels(prNumber, [cleanLabel]);
+  }
+
+  async revertMerged(prNumber: number): Promise<PullRequest> {
+    const orig = await this.client.getPullRequest(prNumber);
+    if (orig.state !== "merged" || !orig.mergeCommitSha) {
+      throw new AdapterHttpError({
+        adapter: "GitHub",
+        status: 409,
+        statusText: "Conflict",
+        url: `pulls/${prNumber}`,
+        bodySnippet: `PR #${prNumber} is not merged or lacks merge_commit_sha.`,
+      });
+    }
+
+    const issueSuffix = orig.headBranch.startsWith("vegapunk/")
+      ? orig.headBranch.slice("vegapunk/".length)
+      : `pr-${prNumber}`;
+    const revertBranch = assertSafeFeatureBranch(
+      `vegapunk/revert-${issueSuffix}`,
+      this.client.defaultBranch
+    );
+
+    const existingRevert = await this.findPullRequest(revertBranch);
+    if (existingRevert) {
+      return existingRevert;
+    }
+
+    const scratchDir = mkdtempSync(join(tmpdir(), "vegapunk-revert-"));
+    try {
+      const cloneArgs = ["clone"];
+      if (
+        this.remoteUrl.startsWith("http://") ||
+        this.remoteUrl.startsWith("https://")
+      ) {
+        cloneArgs.push("--depth", "50");
+      }
+      cloneArgs.push(
+        "--branch",
+        this.client.defaultBranch,
+        this.remoteUrl,
+        scratchDir
+      );
+      await this.runGit(cloneArgs, undefined, true);
+      await this.runGit(["-C", scratchDir, "checkout", "-B", revertBranch]);
+      await this.runGit(
+        ["-C", scratchDir, "fetch", this.remoteUrl, orig.mergeCommitSha],
+        undefined,
+        true
+      );
+
+      const parents = await this.runGit([
+        "-C",
+        scratchDir,
+        "rev-list",
+        "--parents",
+        "-n",
+        "1",
+        orig.mergeCommitSha,
+      ]);
+      const parentCount = parents.split(/\s+/).length - 1;
+      const revertArgs = [
+        "-C",
+        scratchDir,
+        "-c",
+        `user.name=${this.authorName}`,
+        "-c",
+        `user.email=${this.authorEmail}`,
+        "revert",
+        "--no-edit",
+      ];
+      if (parentCount > 1) {
+        revertArgs.push("-m", "1");
+      }
+      revertArgs.push(orig.mergeCommitSha);
+      await this.runGit(revertArgs);
+
+      await this.runGit(
+        [
+          "-C",
+          scratchDir,
+          "push",
+          this.remoteUrl,
+          `HEAD:refs/heads/${revertBranch}`,
+        ],
+        undefined,
+        true
+      );
+    } finally {
+      rmSync(scratchDir, { recursive: true, force: true });
+    }
+
+    const revertPr = await this.openPullRequest(
+      revertBranch,
+      `revert: roll back PR #${prNumber} (${orig.headBranch})`,
+      [
+        `Automated Atlas rollback of merged PR #${prNumber} (\`${orig.headBranch}\`, commit \`${orig.mergeCommitSha}\`).`,
+        "",
+        `Vegapunk-Issue: revert-${issueSuffix}`,
+        ...(this.shiftId ? [`Vegapunk-Shift: ${this.shiftId}`] : []),
+      ].join("\n")
+    );
+
+    if (this.autoMergeRevert && revertPr.state !== "merged") {
+      await this.mergePullRequest(revertPr.number);
+      return { ...revertPr, state: "merged" };
+    }
+    return revertPr;
   }
 
   async mainStatus(): Promise<{ ciGreen: boolean; sonarGateOk: boolean }> {
     return this.client.getRefHealth(this.client.defaultBranch);
-  }
-
-  async pushBranch(
-    _worktree: string,
-    _branch: string
-  ): Promise<{ commitSha: string }> {
-    throw new AdapterNotImplementedError("ScmPort", "pushBranch", "Day 2");
-  }
-
-  async openPullRequest(
-    _branch: string,
-    _title: string,
-    _body: string
-  ): Promise<PullRequest> {
-    throw new AdapterNotImplementedError("ScmPort", "openPullRequest", "Day 2");
-  }
-
-  async mergePullRequest(_prNumber: number): Promise<void> {
-    throw new AdapterNotImplementedError("ScmPort", "mergePullRequest", "Day 2");
-  }
-
-  async labelPullRequest(_prNumber: number, _label: string): Promise<void> {
-    throw new AdapterNotImplementedError("ScmPort", "labelPullRequest", "Day 2");
-  }
-
-  async revertMerged(_prNumber: number): Promise<PullRequest> {
-    throw new AdapterNotImplementedError("ScmPort", "revertMerged", "Day 2");
   }
 }

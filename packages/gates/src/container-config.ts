@@ -8,6 +8,7 @@ export interface ContainerTestRunnerConfig {
   pidsLimit: number;
   cpus: string;
   tmpfsSizeMb: number;
+  containerName?: string;
 }
 
 export const DEFAULT_CONTAINER_IMAGE = "vegapunk-target-runner:latest";
@@ -44,9 +45,11 @@ export function buildNoNetworkContainerRunArgs(
   const cpus = config.cpus ?? "2";
   const tmpfsSizeMb = config.tmpfsSizeMb ?? 512;
 
-  return [
-    "run",
-    "--rm",
+  const args = ["run", "--rm"];
+  if (config.containerName?.trim()) {
+    args.push("--name", config.containerName.trim());
+  }
+  args.push(
     "--network=none",
     "--read-only",
     `--tmpfs=/tmp:rw,exec,nosuid,nodev,size=${tmpfsSizeMb}m`,
@@ -58,9 +61,14 @@ export function buildNoNetworkContainerRunArgs(
     "-v",
     `${worktreePath}:/workspace:ro`,
     "-e",
+    "HOME=/tmp",
+    "-e",
+    "npm_config_cache=/tmp/.npm",
+    "-e",
     `VEGAPUNK_TEST_CMD=${testCommand}`,
-    imageName,
-  ];
+    imageName
+  );
+  return args;
 }
 
 /** Filters an env object so zero secrets can ever be passed into a test container. */

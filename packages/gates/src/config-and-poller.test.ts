@@ -112,12 +112,17 @@ describe("gates config, S3 poller sizing, and container config", () => {
   it("builds hardened no-network container run args and rejects secret env vars", () => {
     const args = buildNoNetworkContainerRunArgs({
       worktreePath: "D:/tmp/wt-1",
+      containerName: "vp-test-1",
     });
+    expect(args).toContain("--name");
+    expect(args).toContain("vp-test-1");
     expect(args).toContain("--network=none");
     expect(args).toContain("--read-only");
     expect(args).toContain("--cap-drop=ALL");
     expect(args).toContain("--security-opt=no-new-privileges:true");
     expect(args).toContain("D:/tmp/wt-1:/workspace:ro");
+    expect(args).toContain("HOME=/tmp");
+    expect(args).toContain("npm_config_cache=/tmp/.npm");
     expect(args).toContain("VEGAPUNK_TEST_CMD=npm test");
 
     expect(() => buildNoNetworkContainerRunArgs({ worktreePath: " " })).toThrow(

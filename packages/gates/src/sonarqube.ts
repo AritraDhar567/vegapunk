@@ -27,6 +27,11 @@ interface RawSonarIssue {
 
 interface RawSonarSearchResponse {
   issues?: unknown;
+  paging?: {
+    pageIndex?: unknown;
+    pageSize?: unknown;
+    total?: unknown;
+  };
 }
 
 interface RawQualityGateResponse {
@@ -185,40 +190,91 @@ export class SonarApiClient {
     issues?: string;
     pullRequest?: number;
   }): Promise<SonarIssue[]> {
-    const query: Record<string, string> = {
-      componentKeys: this.config.projectKey,
-    };
-    if (params.resolved !== undefined) {
-      query.resolved = String(params.resolved);
-    }
-    if (params.limit !== undefined) {
-      const clamped = Math.min(500, Math.max(1, Math.floor(params.limit)));
-      query.ps = String(clamped);
-    }
-    if (params.issues) {
-      query.issues = params.issues;
-    }
-    if (params.pullRequest !== undefined) {
-      query.pullRequest = String(params.pullRequest);
+    const targetLimit =
+      params.limit !== undefined ? Math.max(0, Math.floor(params.limit)) : 100;
+    if (targetLimit === 0) {
+      return [];
     }
 
-    const url = this.buildUrl("/api/issues/search", query);
-    const { data } = await requestJson<RawSonarSearchResponse>({
-      adapter: "SonarQube",
-      url,
-      headers: this.buildHeaders(),
-      timeoutMs: this.config.timeoutMs,
-      fetchImpl: this.fetchImpl,
-      secrets: [this.config.token],
-    });
+    const collected: SonarIssue[] = [];
+    const seenKeys = new Set<string>();
+    const maxPages = Math.max(1, Math.ceil(targetLimit / 100) + 5);
+    let page = 1;
 
-    if (!isRecord(data) || !Array.isArray(data.issues)) {
-      throw new AdapterParseError(
-        "SonarQube",
-        "Expected 'issues' array in /api/issues/search response."
+    while (collected.length < targetLimit && page <= maxPages) {
+      const remaining = targetLimit - collected.length;
+      const pageSize = Math.min(500, remaining);
+      const query: Record<string, string> = {
+        componentKeys: this.config.projectKey,
+        ps: String(pageSize),
+      };
+      if (page > 1) {
+        query.p = String(page);
+      }
+      if (params.resolved !== undefined) {
+        query.resolved = String(params.resolved);
+      }
+      if (params.issues) {
+        query.issues = params.issues;
+      }
+      if (params.pullRequest !== undefined) {
+        query.pullRequest = String(params.pullRequest);
+      }
+
+      const url = this.buildUrl("/api/issues/search", query);
+      const { data } = await requestJson<RawSonarSearchResponse>({
+        adapter: "SonarQube",
+        url,
+        headers: this.buildHeaders(),
+        timeoutMs: this.config.timeoutMs,
+        fetchImpl: this.fetchImpl,
+        secrets: [this.config.token],
+      });
+
+      if (!isRecord(data) || !Array.isArray(data.issues)) {
+        throw new AdapterParseError(
+          "SonarQube",
+          "Expected 'issues' array in /api/issues/search response."
+        );
+      }
+
+      const pageItems = data.issues.map((item) =>
+        mapRawIssue(item, this.config.projectKey)
       );
+      let addedOnPage = 0;
+      for (const item of pageItems) {
+        if (!seenKeys.has(item.key)) {
+          seenKeys.add(item.key);
+          collected.push(item);
+          addedOnPage += 1;
+          if (collected.length >= targetLimit) {
+            break;
+          }
+        }
+      }
+
+      const pagingTotal =
+        isRecord(data.paging) && typeof data.paging.total === "number"
+          ? data.paging.total
+          : undefined;
+      const serverPageSize =
+        isRecord(data.paging) && typeof data.paging.pageSize === "number"
+          ? data.paging.pageSize
+          : pageSize;
+
+      if (
+        pageItems.length === 0 ||
+        addedOnPage === 0 ||
+        (pagingTotal !== undefined && collected.length >= pagingTotal) ||
+        (pagingTotal === undefined && pageItems.length < serverPageSize)
+      ) {
+        break;
+      }
+
+      page += 1;
     }
-    return data.issues.map((item) => mapRawIssue(item, this.config.projectKey));
+
+    return collected;
   }
 
   async getPullRequestProjectStatus(
