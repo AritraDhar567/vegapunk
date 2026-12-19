@@ -36,6 +36,8 @@ export class AdapterHttpError extends Error {
   readonly status: number;
   readonly url: string;
   readonly bodySnippet: string;
+  readonly rateLimited: boolean;
+  readonly retryAfterSeconds?: number;
 
   constructor(params: {
     adapter: string;
@@ -44,6 +46,8 @@ export class AdapterHttpError extends Error {
     url: string;
     bodySnippet?: string;
     secrets?: readonly (string | undefined)[];
+    rateLimited?: boolean;
+    retryAfterSeconds?: number;
   }) {
     const safeBody = sanitizeSecrets(
       (params.bodySnippet ?? "").slice(0, 240),
@@ -51,13 +55,48 @@ export class AdapterHttpError extends Error {
     );
     const safeUrl = sanitizeSecrets(params.url, params.secrets ?? []);
     const detail = safeBody ? `: ${safeBody}` : "";
+    const rateNote = params.rateLimited ? " [rate-limited]" : "";
     super(
-      `${params.adapter} HTTP ${params.status} (${params.statusText}) at ${safeUrl}${detail}`
+      `${params.adapter} HTTP ${params.status} (${params.statusText})${rateNote} at ${safeUrl}${detail}`
     );
     this.name = "AdapterHttpError";
     this.status = params.status;
     this.url = safeUrl;
     this.bodySnippet = safeBody;
+    this.rateLimited = Boolean(params.rateLimited);
+    this.retryAfterSeconds = params.retryAfterSeconds;
+  }
+}
+
+/** Thrown when a git, worktree, or container subprocess fails. */
+export class AdapterCommandError extends Error {
+  readonly command: string;
+  readonly exitCode: number;
+  readonly stderrSnippet: string;
+  readonly timedOut: boolean;
+
+  constructor(params: {
+    adapter: string;
+    command: string;
+    exitCode: number;
+    stderr?: string;
+    timedOut?: boolean;
+    secrets?: readonly (string | undefined)[];
+  }) {
+    const safeStderr = sanitizeSecrets(
+      (params.stderr ?? "").trim().slice(0, 320),
+      params.secrets ?? []
+    );
+    const reason = params.timedOut
+      ? "timed out"
+      : `exited with code ${params.exitCode}`;
+    const detail = safeStderr ? `: ${safeStderr}` : "";
+    super(`${params.adapter} command '${params.command}' ${reason}${detail}`);
+    this.name = "AdapterCommandError";
+    this.command = params.command;
+    this.exitCode = params.exitCode;
+    this.stderrSnippet = safeStderr;
+    this.timedOut = Boolean(params.timedOut);
   }
 }
 

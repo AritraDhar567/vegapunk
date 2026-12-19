@@ -281,6 +281,56 @@ describe("sonarqube adapters", () => {
     await expect(q3.projectDebtMinutes()).rejects.toThrow(AdapterParseError);
   });
 
+  it("paginates across multiple pages when total exceeds single page size", async () => {
+    const requestedPages: Array<string | null> = [];
+    const fetchImpl: FetchLike = async (input) => {
+      const url = new URL(String(input));
+      requestedPages.push(url.searchParams.get("p"));
+      const page = Number(url.searchParams.get("p") ?? "1");
+      if (page === 1) {
+        return jsonResponse({
+          paging: { pageIndex: 1, pageSize: 2, total: 3 },
+          issues: [
+            {
+              key: "I-1",
+              rule: "ts:S1",
+              type: "CODE_SMELL",
+              severity: "MINOR",
+              component: "Sourjya-Saha_marked:src/a.ts",
+              message: "m1",
+            },
+            {
+              key: "I-2",
+              rule: "ts:S2",
+              type: "BUG",
+              severity: "MAJOR",
+              component: "Sourjya-Saha_marked:src/b.ts",
+              message: "m2",
+            },
+          ],
+        });
+      }
+      return jsonResponse({
+        paging: { pageIndex: 2, pageSize: 2, total: 3 },
+        issues: [
+          {
+            key: "I-3",
+            rule: "ts:S3",
+            type: "BUG",
+            severity: "CRITICAL",
+            component: "Sourjya-Saha_marked:src/c.ts",
+            message: "m3",
+          },
+        ],
+      });
+    };
+
+    const source = new SonarIssueSourceAdapter({ config: TEST_CONFIG, fetchImpl });
+    const all = await source.listOpenIssues(10);
+    expect(all.map((i) => i.key)).toEqual(["I-1", "I-2", "I-3"]);
+    expect(requestedPages).toEqual([null, "2"]);
+  });
+
   it("captures full SonarQube project metrics snapshot for before/after evidence", async () => {
     const snapFetch: FetchLike = async () =>
       jsonResponse({
