@@ -7,6 +7,7 @@ on:
       - feat/aritra-day3-integration
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
 
 jobs:
   build-test-sonar:
