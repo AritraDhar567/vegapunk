@@ -455,12 +455,12 @@ export class SonarQualityAdapter implements QualityPort {
       this.client.searchIssues({
         resolved: false,
         pullRequest: prNumber,
-        limit: 100,
+        limit: 500,
       }),
       this.client.searchIssues({
         resolved: true,
         pullRequest: prNumber,
-        limit: 100,
+        limit: 500,
       }),
     ]);
 

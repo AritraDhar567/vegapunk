@@ -23,6 +23,7 @@ import {
   type IssueState,
   type Policy,
   type PortBundle,
+  type PullRequestGateStatus,
   type SonarIssue,
   type TestRunSummary,
 } from "@vegapunk/contract";
@@ -615,19 +616,36 @@ export function createIssueToolRegistry(deps: IssueWorkflowDeps): ToolRegistry {
         return { gates: localGates, sonarUrl: null };
       }
 
-      let gateStatus = await ports.quality.pullRequestGate(prNumber);
-      for (
-        let poll = 1;
-        poll < pollMaxAttempts &&
-        (gateStatus.status === "PENDING" || gateStatus.status === "NONE");
-        poll += 1
-      ) {
-        await ports.clock.sleep(pollIntervalMs);
+      let gateStatus: PullRequestGateStatus;
+      let gateQueryError: string | undefined;
+      try {
         gateStatus = await ports.quality.pullRequestGate(prNumber);
+        for (
+          let poll = 1;
+          poll < pollMaxAttempts &&
+          (gateStatus.status === "PENDING" || gateStatus.status === "NONE");
+          poll += 1
+        ) {
+          await ports.clock.sleep(pollIntervalMs);
+          gateStatus = await ports.quality.pullRequestGate(prNumber);
+        }
+      } catch (err) {
+        gateQueryError = err instanceof Error ? err.message : String(err);
+        gateStatus = {
+          status: "PENDING",
+          resolvedIssueKeys: [],
+          newIssueKeys: [],
+        };
       }
 
-      const sonarGateResult: GateResult =
-        gateStatus.status === "OK"
+      const sonarGateResult: GateResult = gateQueryError
+        ? {
+            gateId: "sonar_pr_gate",
+            status: "inconclusive",
+            reason: `SonarQube PR quality gate query errored: ${gateQueryError}`,
+            evidence: { prNumber, error: gateQueryError },
+          }
+        : gateStatus.status === "OK"
           ? {
               gateId: "sonar_pr_gate",
               status: "pass",

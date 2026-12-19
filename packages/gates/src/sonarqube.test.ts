@@ -361,4 +361,59 @@ describe("sonarqube adapters", () => {
       totalIssues: 105,
     });
   });
+
+  it("handles QualityPort auth failures, rate limits, timeouts, and malformed payloads", async () => {
+    const authQuality = new SonarQualityAdapter({
+      config: TEST_CONFIG,
+      fetchImpl: async () =>
+        new Response(`Forbidden token ${TEST_CONFIG.token}`, {
+          status: 403,
+          statusText: "Forbidden",
+        }),
+    });
+    try {
+      await authQuality.pullRequestGate(9);
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AdapterHttpError);
+      expect((err as AdapterHttpError).status).toBe(403);
+      expect((err as Error).message).not.toContain(TEST_CONFIG.token);
+    }
+
+    const rateQuality = new SonarQualityAdapter({
+      config: TEST_CONFIG,
+      fetchImpl: async () =>
+        new Response("Too many requests", {
+          status: 429,
+          statusText: "Too Many Requests",
+          headers: { "Retry-After": "12" },
+        }),
+    });
+    try {
+      await rateQuality.projectDebtMinutes();
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(AdapterHttpError);
+      expect((err as AdapterHttpError).rateLimited).toBe(true);
+      expect((err as AdapterHttpError).retryAfterSeconds).toBe(12);
+    }
+
+    const timeoutQuality = new SonarQualityAdapter({
+      config: TEST_CONFIG,
+      fetchImpl: async () => {
+        throw new Error("The operation was aborted due to timeout");
+      },
+    });
+    await expect(timeoutQuality.pullRequestGate(9)).rejects.toThrow(
+      AdapterHttpError
+    );
+
+    const malformedQuality = new SonarQualityAdapter({
+      config: TEST_CONFIG,
+      fetchImpl: async () => jsonResponse({ projectStatus: "bad" }),
+    });
+    await expect(malformedQuality.pullRequestGate(9)).rejects.toThrow(
+      AdapterParseError
+    );
+  });
 });

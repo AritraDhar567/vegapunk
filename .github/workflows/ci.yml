@@ -6,6 +6,20 @@ on:
       - main
   pull_request:
     types: [opened, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pull_request_key:
+        description: Pull Request number for SonarCloud PR analysis
+        required: false
+        type: string
+      pull_request_branch:
+        description: Pull Request head branch name
+        required: false
+        type: string
+      pull_request_base:
+        description: Pull Request base branch name
+        required: false
+        type: string
 
 jobs:
   build-test-sonar:
@@ -44,7 +58,17 @@ jobs:
           key: ${{ runner.os }}-sonar
           restore-keys: ${{ runner.os }}-sonar
 
+      - name: Fetch upstream base branch for PR analysis
+        if: github.event_name == 'workflow_dispatch' && inputs.pull_request_key != ''
+        env:
+          BASE_BRANCH: ${{ inputs.pull_request_base || 'main' }}
+        run: |
+          git fetch --no-tags https://github.com/srinjoy356/vegapunk.git "${BASE_BRANCH}:refs/heads/${BASE_BRANCH}"
+          git update-ref "refs/remotes/origin/${BASE_BRANCH}" "refs/heads/${BASE_BRANCH}"
+
       - name: SonarQube Scan
         uses: SonarSource/sonarqube-scan-action@70bad232163b09d998ea0707ee80c0ec80798c16 # v8.5.1
         env:
           SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+        with:
+          args: ${{ github.event_name == 'workflow_dispatch' && inputs.pull_request_key != '' && format('-Dsonar.pullrequest.key={0} -Dsonar.pullrequest.branch={1} -Dsonar.pullrequest.base={2}', inputs.pull_request_key, inputs.pull_request_branch || github.ref_name, inputs.pull_request_base || 'main') || '' }}
