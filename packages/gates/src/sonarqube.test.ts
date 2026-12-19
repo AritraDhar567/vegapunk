@@ -330,4 +330,35 @@ describe("sonarqube adapters", () => {
     expect(all.map((i) => i.key)).toEqual(["I-1", "I-2", "I-3"]);
     expect(requestedPages).toEqual([null, "2"]);
   });
+
+  it("captures full SonarQube project metrics snapshot for before/after evidence", async () => {
+    const snapFetch: FetchLike = async () =>
+      jsonResponse({
+        component: {
+          measures: [
+            { metric: "sqale_index", value: "557" },
+            { metric: "bugs", value: "57" },
+            { metric: "vulnerabilities", value: "9" },
+            { metric: "code_smells", value: "39" },
+            { metric: "security_hotspots", value: "0" },
+          ],
+        },
+      });
+    const quality = new SonarQualityAdapter({
+      config: TEST_CONFIG,
+      fetchImpl: snapFetch,
+    });
+    const fixedNow = new Date("2026-12-19T12:00:00Z");
+    const snap = await quality.getProjectSnapshot(fixedNow);
+    expect(snap).toEqual({
+      projectKey: "Sourjya-Saha_marked",
+      capturedAt: "2026-12-19T12:00:00.000Z",
+      debtMinutes: 557,
+      bugs: 57,
+      vulnerabilities: 9,
+      codeSmells: 39,
+      securityHotspots: 0,
+      totalIssues: 105,
+    });
+  });
 });
