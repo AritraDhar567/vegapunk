@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feat/aritra-day3-integration
   pull_request:
     types: [opened, synchronize, reopened]
 
