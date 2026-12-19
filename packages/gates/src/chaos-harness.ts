@@ -89,33 +89,48 @@ function jsonRes(body: unknown, status = 200, headers: Record<string, string> = 
   });
 }
 
+const FIXED_GIT_PATHS = [
+  "/usr/bin/git",
+  "/bin/git",
+  "/usr/local/bin/git",
+  "/opt/homebrew/bin/git",
+  "C:\\Program Files\\Git\\cmd\\git.exe",
+  "C:\\Program Files\\Git\\bin\\git.exe",
+];
+
+function resolveGitBinary(): string {
+  for (const candidate of FIXED_GIT_PATHS) {
+    if (existsSync(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    "Could not locate git executable in fixed system directories."
+  );
+}
+
+function execGit(args: string[]): string {
+  return execFileSync(resolveGitBinary(), args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "pipe"],
+  });
+}
+
 function initBareAndSeedRepo(sandbox: string): {
   bareRepo: string;
   seedRepo: string;
 } {
   const bareRepo = join(sandbox, "remote.git");
   const seedRepo = join(sandbox, "seed");
-  execFileSync("git", ["init", "--bare", "--initial-branch=master", bareRepo], {
-    stdio: "ignore",
-  });
-  execFileSync("git", ["clone", bareRepo, seedRepo], { stdio: "ignore" });
-  execFileSync("git", ["-C", seedRepo, "config", "user.name", "Chaos"], {
-    stdio: "ignore",
-  });
-  execFileSync(
-    "git",
-    ["-C", seedRepo, "config", "user.email", "chaos@example.com"],
-    { stdio: "ignore" }
-  );
+  execGit(["init", "--bare", "--initial-branch=master", bareRepo]);
+  execGit(["clone", bareRepo, seedRepo]);
+  execGit(["-C", seedRepo, "config", "user.name", "Chaos"]);
+  execGit(["-C", seedRepo, "config", "user.email", "chaos@example.com"]);
   mkdirSync(join(seedRepo, "src"), { recursive: true });
   writeFileSync(join(seedRepo, "src", "app.ts"), "export const v = 1;\n");
-  execFileSync("git", ["-C", seedRepo, "add", "."], { stdio: "ignore" });
-  execFileSync("git", ["-C", seedRepo, "commit", "-m", "init"], {
-    stdio: "ignore",
-  });
-  execFileSync("git", ["-C", seedRepo, "push", "origin", "HEAD:refs/heads/master"], {
-    stdio: "ignore",
-  });
+  execGit(["-C", seedRepo, "add", "."]);
+  execGit(["-C", seedRepo, "commit", "-m", "init"]);
+  execGit(["-C", seedRepo, "push", "origin", "HEAD:refs/heads/master"]);
   return { bareRepo, seedRepo };
 }
 
@@ -313,9 +328,7 @@ export async function runRealAdapterChaosMatrix(): Promise<ChaosMatrixReport> {
       }
       const second = await scm.pushBranch(wt, `vegapunk/${CHAOS_ISSUE.key}`);
       const third = await scm.pushBranch(wt, `vegapunk/${CHAOS_ISSUE.key}`);
-      const refsOut = execFileSync("git", ["-C", bareRepo, "branch", "--list"], {
-        encoding: "utf8",
-      });
+      const refsOut = execGit(["-C", bareRepo, "branch", "--list"]);
       const branchMatches = refsOut
         .split(/\r?\n/)
         .filter((l) => l.includes(`vegapunk/${CHAOS_ISSUE.key}`)).length;
