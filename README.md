@@ -303,6 +303,28 @@ pnpm vitest run packages/core/src/kill-resume.test.ts
 3. Build `vegapunk-target-runner:latest` against `.vegapunk/target-repo` (`./scripts/test-container.sh .vegapunk/target-repo`).
 4. Run Path A above (`--no-auto-merge` first if dry-testing PR gating, or full auto-merge).
 
+### Slack Morning Report Notifications (Optional)
+
+At shift completion, Vegapunk generates `report.md`, `report.html`, and `discord.txt`, verifies numbers against the ledger, and optionally posts a Block Kit summary via Slack Web API `chat.postMessage`:
+
+1. **Slack App & Channel Setup:** Create a Slack app, add the **`chat:write`** Bot Token Scope under *OAuth & Permissions*, install the app to your workspace, and invite the bot to the destination channel (`/invite @<bot-name>`).
+2. **Environment Variables (`.env`):**
+   ```env
+   SLACK_ENABLED=true
+   SLACK_BOT_TOKEN=xoxb-your-bot-token
+   SLACK_CHANNEL_ID=C0123456789
+   ```
+   Set `SLACK_ENABLED=false` (or omit it) to generate local reports without calling Slack.
+3. **Reliability, Deduplication & Failure Isolation:**
+   - **Never blocks core shifts:** Auth, channel, rate-limit (`429` `Retry-After`), and network failures are retried cleanly up to `SLACK_MAX_RETRIES` (default `2`) for transient errors (`429`, `5xx`, network/timeouts) and logged with tokens redacted; local `report.md`, `report.html`, `discord.txt`, and `report_written` / `shift_ended` ledger records remain intact.
+   - **Duplicate prevention:** Confirmed Slack deliveries persist `slack-delivery.json` inside the shift directory so resumed shifts or retried `pnpm vegapunk report` runs skip duplicate posts (`--force-slack` overrides).
+   - **Safe test default:** `--fake` runs skip live Slack unless `--slack` is explicitly passed; pass `--no-slack` to suppress Slack on any shift/report command.
+4. **Verify:**
+   ```bash
+   pnpm vitest run packages/report/src/slack.test.ts scripts/vegapunk.test.ts
+   pnpm vegapunk report --shift-id <shiftId> --slack
+   ```
+
 ---
 
 ## Running Vegapunk & Working on Real Issues

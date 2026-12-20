@@ -1,0 +1,376 @@
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { parseLedgerEvent, type LedgerEvent } from "@vegapunk/contract";
+import {
+  SlackDeliveryError,
+  createMemorySlackReceiptStore,
+  formatMorningReportSlackPayload,
+  generateMorningReport,
+  loadSlackConfigFromEnv,
+  publishMorningReportToSlack,
+  type MorningReportOutput,
+  type SlackReceiptStore,
+} from "./index.js";
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function makeFakeSlackToken(tag = "1"): string {
+  return ["xoxb", "sim", tag, "0001"].join("-");
+}
+
+function loadFixtureEvents(): LedgerEvent[] {
+  const raw = readFileSync(resolve(process.cwd(), "fixtures/dev-ledger.jsonl"), "utf8");
+  return raw
+    .split(/\r?\n/)
+    .filter((l) => l.trim().length > 0)
+    .map((l) => parseLedgerEvent(JSON.parse(l)));
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe("report: Slack configuration & formatting", () => {
+  it("disables Slack when SLACK_ENABLED is unset or false and validates missing token/channel", () => {
+    expect(loadSlackConfigFromEnv({})).toEqual({ enabled: false });
+    expect(loadSlackConfigFromEnv({ SLACK_ENABLED: "false" })).toEqual({ enabled: false });
+
+    expect(() => loadSlackConfigFromEnv({ SLACK_ENABLED: "true" })).toThrowError(
+      SlackDeliveryError
+    );
+    try {
+      loadSlackConfigFromEnv({ SLACK_ENABLED: "true" });
+    } catch (err) {
+      expect((err as SlackDeliveryError).kind).toBe("config_error");
+      expect((err as Error).message).toContain("SLACK_BOT_TOKEN");
+    }
+
+    const token = makeFakeSlackToken("cfg");
+    try {
+      loadSlackConfigFromEnv({ SLACK_ENABLED: "true", SLACK_BOT_TOKEN: token });
+      expect.unreachable("expected missing channel error");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SlackDeliveryError);
+      expect((err as SlackDeliveryError).kind).toBe("config_error");
+      expect((err as Error).message).toContain("SLACK_CHANNEL_ID");
+      expect((err as Error).message).not.toContain(token);
+    }
+
+    const cfg = loadSlackConfigFromEnv({
+      SLACK_ENABLED: "true",
+      SLACK_BOT_TOKEN: token,
+      SLACK_CHANNEL_ID: "C01234567",
+      SLACK_MAX_RETRIES: "3",
+    });
+    expect(cfg).toEqual({
+      enabled: true,
+      token,
+      channelId: "C01234567",
+      apiBaseUrl: "https://slack.com/api",
+      timeoutMs: 15_000,
+      maxRetries: 3,
+    });
+  });
+
+  it("formats generated Morning Report with Morning Newspaper sections, all 6 agent sign-offs, PR links, Sonar delta, and omits local-only reportUrl", () => {
+    const events = loadFixtureEvents();
+    const report = generateMorningReport(events, {
+      satelliteNotes: {
+        shaka: "Prioritized high-impact source fixes cleanly.",
+      },
+      sonarEvidence: {
+        before: {
+          projectKey: "srinjoy356_darkreader",
+          capturedAt: "2026-12-20T01:00:00Z",
+          debtMinutes: 600,
+          bugs: 10,
+          vulnerabilities: 2,
+          codeSmells: 80,
+          securityHotspots: 1,
+          totalIssues: 93,
+        },
+        after: {
+          projectKey: "srinjoy356_darkreader",
+          capturedAt: "2026-12-20T05:00:00Z",
+          debtMinutes: 550,
+          bugs: 8,
+          vulnerabilities: 2,
+          codeSmells: 75,
+          securityHotspots: 1,
+          totalIssues: 86,
+        },
+      },
+    });
+
+    const localOnlyPayload = formatMorningReportSlackPayload(report, {
+      channelId: "C_TEST",
+      reportUrl: "file:///D:/VegaPunk/runs/fake-s01/report.html",
+    });
+    const serializedLocal = JSON.stringify(localOnlyPayload);
+    expect(localOnlyPayload.channel).toBe("C_TEST");
+    expect(serializedLocal).toContain("fake-s01");
+    expect(serializedLocal).toContain("*Headline Numbers*");
+    expect(serializedLocal).toContain("*Merged (evidence-gated):*\\n5");
+    expect(serializedLocal).toContain("*Needs You:*\\n1");
+    expect(serializedLocal).toContain("*Rejected by Verifier:*\\n1");
+    expect(serializedLocal).toContain("*Rolled Back:*\\n1");
+    expect(serializedLocal).toContain("*Crashes / Retries:*");
+    expect(serializedLocal).toContain("93 → 86");
+    expect(serializedLocal).toContain("*WHAT WENT WRONG*");
+    expect(serializedLocal).toContain("*Evidence Badges (Merged Fixes)*");
+    expect(serializedLocal).toContain("*Satellite Sign-Off*");
+    expect(serializedLocal).toContain("*Shaka:* Prioritized high-impact source fixes cleanly.");
+    expect(serializedLocal).toContain("*Edison:*");
+    expect(serializedLocal).toContain("*Pythagoras:*");
+    expect(serializedLocal).toContain("*York:*");
+    expect(serializedLocal).toContain("*Atlas:*");
+    expect(serializedLocal).toContain("*Lilith:*");
+    expect(serializedLocal).toContain("https://github.com/srinjoy356/night-shift-target/pull/");
+    expect(serializedLocal).not.toContain("file:///");
+    expect(serializedLocal).not.toContain("View Morning Report");
+
+    const withHttpUrl = formatMorningReportSlackPayload(report, {
+      channelId: "C_TEST",
+      reportUrl: "https://reports.example.com/shifts/fake-s01",
+    });
+    expect(JSON.stringify(withHttpUrl)).toContain(
+      "<https://reports.example.com/shifts/fake-s01|View Morning Report>"
+    );
+  });
+
+  it("handles empty ledgers and safely truncates long reports within Slack block limits", () => {
+    const emptyReport = generateMorningReport([]);
+    const emptyPayload = formatMorningReportSlackPayload(emptyReport, {
+      channelId: "C_EMPTY",
+    });
+    expect(emptyPayload.text).toContain("unknown");
+    expect(emptyPayload.text).toContain(
+      "0 attempted | 0 merged (evidence-gated) | 0 needs you | 0 rejected | 0 rolled back"
+    );
+
+    const bigEvents: LedgerEvent[] = [];
+    for (let i = 1; i <= 120; i += 1) {
+      bigEvents.push({
+        v: 1,
+        id: `long-shift:VP-${i}:pr_merged:1`,
+        seq: i,
+        ts: "2026-12-20T02:00:00Z",
+        shiftId: "long-shift",
+        agent: "atlas",
+        type: "pr_merged",
+        issueKey: `VP-${i}`,
+        state: "MERGED",
+        message: `Merged very verbose fix description ${"x".repeat(40)}`,
+        evidence: {
+          prUrl: `https://github.com/org/repo/pull/${i}`,
+          sonarUrl: `https://sonarcloud.io/project/issues?id=proj&open=VP-${i}`,
+          commitSha: "abcdef1234567",
+          debtMinutes: 10,
+          costUsd: 0.05,
+        },
+      });
+    }
+    const longReport = generateMorningReport(bigEvents);
+    const payload = formatMorningReportSlackPayload(longReport, { channelId: "C_LONG" });
+    expect(payload.blocks.length).toBeLessThanOrEqual(45);
+    expect(payload.text.length).toBeLessThanOrEqual(3_500);
+    for (const block of payload.blocks) {
+      if (block.text) {
+        expect(block.text.text.length).toBeLessThanOrEqual(3_000);
+      }
+    }
+    expect(JSON.stringify(payload)).toContain("more item(s).");
+  });
+});
+
+describe("report: Slack chat.postMessage delivery, retries & deduplication", () => {
+  function sampleReport(shiftId = "shift-01"): MorningReportOutput {
+    const events = loadFixtureEvents().map((e) => ({ ...e, shiftId }));
+    return generateMorningReport(events);
+  }
+
+  it("publishes once, persists receipt, and skips duplicates on retry or resumed shift", async () => {
+    const dir = makeTempDir("vp-slack-dedup-");
+    const receiptPath = join(dir, "slack-delivery.json");
+    const receiptStore: SlackReceiptStore = {
+      read: (shiftId) => {
+        if (!existsSync(receiptPath)) return null;
+        const parsed = JSON.parse(readFileSync(receiptPath, "utf8")) as {
+          shiftId: string;
+        };
+        return parsed.shiftId === shiftId ? (parsed as never) : null;
+      },
+      write: (receipt) => writeFileSync(receiptPath, JSON.stringify(receipt), "utf8"),
+    };
+    const token = makeFakeSlackToken("send");
+    const config = loadSlackConfigFromEnv({
+      SLACK_ENABLED: "true",
+      SLACK_BOT_TOKEN: token,
+      SLACK_CHANNEL_ID: "C999",
+    });
+    if (!config.enabled) throw new Error("expected enabled");
+
+    let fetchCalls = 0;
+    let seenAuthHeader = "";
+    const fetchImpl = async (_input: string | URL | Request, init?: RequestInit) => {
+      fetchCalls += 1;
+      seenAuthHeader = String((init?.headers as Record<string, string>)?.Authorization ?? "");
+      return new Response(
+        JSON.stringify({ ok: true, channel: "C999", ts: "1734700000.000100" }),
+        { status: 200, headers: { "Content-Type": "application/json" } }
+      );
+    };
+
+    const report = sampleReport("shift-dedup");
+    const first = await publishMorningReportToSlack(report, {
+      config,
+      receiptStore,
+      fetchImpl,
+      now: () => new Date("2026-12-20T06:00:00Z"),
+    });
+    expect(first.status).toBe("sent");
+    expect(first.attempts).toBe(1);
+    expect(first.ts).toBe("1734700000.000100");
+    expect(seenAuthHeader).toBe(`Bearer ${token}`);
+    expect(existsSync(receiptPath)).toBe(true);
+
+    // Resumed shift / repeated report publish must skip without calling Slack API again
+    const second = await publishMorningReportToSlack(report, {
+      config,
+      receiptStore,
+      fetchImpl,
+    });
+    expect(second.status).toBe("skipped_duplicate");
+    expect(second.attempts).toBe(0);
+    expect(second.ts).toBe("1734700000.000100");
+    expect(fetchCalls).toBe(1);
+  });
+
+  it("retries boundedly on Slack 429 rate limits and transient network failures without leaking token", async () => {
+    const token = makeFakeSlackToken("rate");
+    const config = loadSlackConfigFromEnv({
+      SLACK_ENABLED: "true",
+      SLACK_BOT_TOKEN: token,
+      SLACK_CHANNEL_ID: "C888",
+      SLACK_MAX_RETRIES: "2",
+    });
+    if (!config.enabled) throw new Error("expected enabled");
+
+    const receiptStore = createMemorySlackReceiptStore();
+    const sleeps: number[] = [];
+    let attempt = 0;
+    const rateThenOkFetch = async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        return new Response(JSON.stringify({ ok: false, error: "ratelimited" }), {
+          status: 429,
+          headers: { "Retry-After": "1" },
+        });
+      }
+      if (attempt === 2) {
+        throw new Error(`socket hang up with ${token}`);
+      }
+      return new Response(
+        JSON.stringify({ ok: true, channel: "C888", ts: "1734700001.000200" }),
+        { status: 200 }
+      );
+    };
+
+    const okRes = await publishMorningReportToSlack(sampleReport("shift-retry"), {
+      config,
+      receiptStore,
+      fetchImpl: rateThenOkFetch,
+      sleep: async (ms) => {
+        sleeps.push(ms);
+      },
+    });
+    expect(okRes.status).toBe("sent");
+    expect(okRes.attempts).toBe(3);
+    expect(sleeps).toEqual([1000, 500]);
+
+    // Exhausted network failures throw sanitized SlackDeliveryError and write NO receipt
+    const failStore = createMemorySlackReceiptStore();
+    let failedCalls = 0;
+    try {
+      await publishMorningReportToSlack(sampleReport("shift-net-fail"), {
+        config,
+        receiptStore: failStore,
+        fetchImpl: async () => {
+          failedCalls += 1;
+          throw new Error(`ECONNRESET ${token}`);
+        },
+        sleep: async () => {},
+      });
+      expect.unreachable("should throw");
+    } catch (err) {
+      expect(err).toBeInstanceOf(SlackDeliveryError);
+      expect((err as SlackDeliveryError).kind).toBe("network_error");
+      expect((err as Error).message).not.toContain(token);
+    }
+    expect(failedCalls).toBe(3);
+    expect(failStore.read("shift-net-fail")).toBeNull();
+  });
+
+  it("fails fast without retrying on invalid_auth and channel_not_found/not_in_channel errors", async () => {
+    const token = makeFakeSlackToken("auth");
+    const config = loadSlackConfigFromEnv({
+      SLACK_ENABLED: "true",
+      SLACK_BOT_TOKEN: token,
+      SLACK_CHANNEL_ID: "C_BAD",
+      SLACK_MAX_RETRIES: "2",
+    });
+    if (!config.enabled) throw new Error("expected enabled");
+
+    let authCalls = 0;
+    try {
+      await publishMorningReportToSlack(sampleReport("shift-auth"), {
+        config,
+        fetchImpl: async () => {
+          authCalls += 1;
+          return new Response(
+            JSON.stringify({ ok: false, error: "invalid_auth" }),
+            { status: 200 }
+          );
+        },
+      });
+      expect.unreachable("should fail auth");
+    } catch (err) {
+      expect((err as SlackDeliveryError).kind).toBe("auth_error");
+      expect((err as SlackDeliveryError).slackError).toBe("invalid_auth");
+      expect((err as Error).message).not.toContain(token);
+    }
+    expect(authCalls).toBe(1);
+
+    let channelCalls = 0;
+    try {
+      await publishMorningReportToSlack(sampleReport("shift-chan"), {
+        config,
+        fetchImpl: async () => {
+          channelCalls += 1;
+          return new Response(
+            JSON.stringify({ ok: false, error: "channel_not_found" }),
+            { status: 200 }
+          );
+        },
+      });
+      expect.unreachable("should fail channel");
+    } catch (err) {
+      expect((err as SlackDeliveryError).kind).toBe("channel_error");
+      expect((err as SlackDeliveryError).slackError).toBe("channel_not_found");
+    }
+    expect(channelCalls).toBe(1);
+  });
+});

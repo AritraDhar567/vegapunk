@@ -320,6 +320,11 @@ const TOKEN_PREFIXES = [
   "sqa_",
   "nvapi-",
   "sk-proj-",
+  "xoxb-",
+  "xoxp-",
+  "xoxa-",
+  "xoxr-",
+  "xoxe-",
 ] as const;
 
 const LOCAL_PATH_PREFIXES = [

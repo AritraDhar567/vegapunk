@@ -4,12 +4,13 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  renameSync,
   rmSync,
   statSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import {
   assertNoFakes,
@@ -49,7 +50,14 @@ import { readLedger, scrubLedgerFile } from "@vegapunk/ledger";
 import {
   buildReportSummary,
   generateMorningReport,
+  loadSlackConfigFromEnv,
+  publishMorningReportToSlack,
+  sanitizeSlackMessage,
   verifyReportHonesty,
+  type MorningReportOutput,
+  type SlackDeliveryReceipt,
+  type SlackFetchLike,
+  type SlackReceiptStore,
   type SonarBeforeAfterEvidence,
   type SonarSnapshotMetrics,
 } from "@vegapunk/report";
@@ -122,6 +130,7 @@ export async function writeMorningReportFiles(
     withOmegaNotes?: boolean;
   } = {}
 ): Promise<{
+  report: MorningReportOutput;
   reportPaths: string[];
   reportHashes: Record<string, string>;
   sanitizedSatellites: string[];
@@ -158,6 +167,7 @@ export async function writeMorningReportFiles(
   writeFileSync(htmlPath, report.html, "utf8");
   writeFileSync(discordPath, report.discordMessage, "utf8");
   return {
+    report,
     reportPaths: [mdPath, htmlPath, discordPath],
     reportHashes: {
       markdownSha256: sha256Text(report.markdown),
@@ -166,6 +176,96 @@ export async function writeMorningReportFiles(
     },
     sanitizedSatellites: audit.sanitizedSatellites,
   };
+}
+
+export interface SlackNotificationOutcome {
+  status: "disabled" | "sent" | "skipped_duplicate" | "failed";
+  channel?: string;
+  ts?: string;
+  attempts?: number;
+  error?: string;
+}
+
+export function createFileSlackReceiptStore(receiptPath: string): SlackReceiptStore {
+  return {
+    read: (shiftId) => {
+      if (!existsSync(receiptPath)) {
+        return null;
+      }
+      try {
+        const parsed = JSON.parse(
+          readFileSync(receiptPath, "utf8")
+        ) as Partial<SlackDeliveryReceipt>;
+        if (
+          parsed.v === 1 &&
+          parsed.shiftId === shiftId &&
+          typeof parsed.ts === "string" &&
+          parsed.ts.length > 0 &&
+          typeof parsed.channel === "string"
+        ) {
+          return parsed as SlackDeliveryReceipt;
+        }
+        return null;
+      } catch {
+        return null;
+      }
+    },
+    write: (receipt) => {
+      const dir = dirname(receiptPath);
+      mkdirSync(dir, { recursive: true });
+      const tmpPath = join(dir, `.slack-delivery-${process.pid}-${Date.now()}.tmp`);
+      writeFileSync(tmpPath, `${JSON.stringify(receipt, null, 2)}\n`, "utf8");
+      renameSync(tmpPath, receiptPath);
+    },
+  };
+}
+
+/**
+ * Safely publishes a generated Morning Report to Slack without exposing secrets
+ * or throwing into the core shift lifecycle if Slack fails.
+ */
+export async function notifySlackForShift(params: {
+  report: MorningReportOutput;
+  shiftDir: string;
+  env?: Readonly<Record<string, string | undefined>>;
+  reportUrl?: string;
+  force?: boolean;
+  fetchImpl?: SlackFetchLike;
+  sleep?: (ms: number) => Promise<void>;
+  maxRetryDelayMs?: number;
+}): Promise<SlackNotificationOutcome> {
+  const env = params.env ?? process.env;
+  try {
+    const config = loadSlackConfigFromEnv(env);
+    if (!config.enabled) {
+      return { status: "disabled" };
+    }
+    const res = await publishMorningReportToSlack(params.report, {
+      config,
+      reportUrl: params.reportUrl ?? env.SLACK_REPORT_URL,
+      receiptStore: createFileSlackReceiptStore(
+        join(params.shiftDir, "slack-delivery.json")
+      ),
+      force: params.force,
+      fetchImpl: params.fetchImpl,
+      sleep: params.sleep,
+      maxRetryDelayMs: params.maxRetryDelayMs,
+    });
+    console.error(
+      `[vegapunk slack] ${res.status} shift=${res.shiftId} channel=${res.channel} ts=${res.ts} attempts=${res.attempts}`
+    );
+    return {
+      status: res.status,
+      channel: res.channel,
+      ts: res.ts,
+      attempts: res.attempts,
+    };
+  } catch (err) {
+    const raw = err instanceof Error ? err.message : String(err);
+    const safeError = sanitizeSlackMessage(raw, [env.SLACK_BOT_TOKEN]);
+    console.error(`[vegapunk slack] failed shift=${params.report.summary.shiftId}: ${safeError}`);
+    return { status: "failed", error: safeError };
+  }
 }
 
 function buildDefaultShiftId(now: Date = new Date()): string {
@@ -193,6 +293,7 @@ function collectExtraSecrets(
     env.GITHUB_TOKEN,
     env.NVIDIA_API_KEY,
     env.TIRION_VORTEX_TOKEN,
+    env.SLACK_BOT_TOKEN,
   ].filter((v): v is string => typeof v === "string" && v.length >= 6);
 }
 
@@ -255,7 +356,12 @@ export async function ensureTargetRepoClone(params: {
 
 export async function runFakeShiftCommand(
   args: readonly string[],
-  repoRoot: string = process.cwd()
+  repoRoot: string = process.cwd(),
+  overrides: {
+    env?: Readonly<Record<string, string | undefined>>;
+    slackFetch?: SlackFetchLike;
+    reportUrl?: string;
+  } = {}
 ): Promise<Record<string, unknown>> {
   const shiftId = getArg(args, "--shift-id") ?? "fake-s01";
   const outBase = resolve(repoRoot, getArg(args, "--out") ?? join("runs", shiftId));
@@ -301,6 +407,12 @@ export async function runFakeShiftCommand(
   }
 
   let generatedReports: string[] = [];
+  let slackDelivery: SlackNotificationOutcome | undefined;
+  const shouldNotifySlack =
+    !args.includes("--no-slack") &&
+    (args.includes("--slack") || Boolean(overrides.slackFetch));
+  const reportUrl = getArg(args, "--report-url") ?? overrides.reportUrl;
+
   const daemon = new VegapunkDaemon({
     shiftId,
     shiftDir: outBase,
@@ -318,6 +430,16 @@ export async function runFakeShiftCommand(
     onShiftEnd: async (summary) => {
       const rep = await writeMorningReportFiles(summary.shiftDir);
       generatedReports = rep.reportPaths;
+      if (shouldNotifySlack) {
+        slackDelivery = await notifySlackForShift({
+          report: rep.report,
+          shiftDir: summary.shiftDir,
+          env: overrides.env ?? process.env,
+          reportUrl,
+          force: args.includes("--force-slack"),
+          fetchImpl: overrides.slackFetch,
+        });
+      }
       return rep;
     },
   });
@@ -333,6 +455,7 @@ export async function runFakeShiftCommand(
     rolledBackPrNumbers: summary.rolledBackPrNumbers,
     usdSpent: summary.budget.usdSpent,
     reportPaths: generatedReports,
+    ...(slackDelivery ? { slackDelivery } : {}),
   };
   console.log(JSON.stringify(payload, null, 2));
   return payload;
@@ -342,6 +465,8 @@ export interface RealShiftOverrides {
   env?: Readonly<Record<string, string | undefined>>;
   ports?: PortBundle;
   skipRepoBootstrap?: boolean;
+  slackFetch?: SlackFetchLike;
+  reportUrl?: string;
   sonarSnapshotter?: {
     getProjectSnapshot: () => Promise<SonarSnapshotMetrics>;
   };
@@ -494,6 +619,8 @@ export async function runRealShiftCommand(
       let generatedReports: string[] = [];
       let scrubbedPath: string | undefined;
       let afterSnapshot: SonarSnapshotMetrics | undefined;
+      let slackDelivery: SlackNotificationOutcome | undefined;
+      const reportUrl = getArg(args, "--report-url") ?? overrides.reportUrl;
 
       const memory = VegapunkOmegaMemory.forStateDir(stateDir, {
         conflictThreshold: policy.negativeMemoryThreshold,
@@ -577,6 +704,16 @@ export async function runRealShiftCommand(
             extraLocalPaths: [repoRoot, repoDir, worktreesDir],
             extraSecrets: collectExtraSecrets(env),
           });
+          if (!args.includes("--no-slack")) {
+            slackDelivery = await notifySlackForShift({
+              report: rep.report,
+              shiftDir: summary.shiftDir,
+              env,
+              reportUrl,
+              force: args.includes("--force-slack"),
+              fetchImpl: overrides.slackFetch,
+            });
+          }
           return {
             reportPaths: [...generatedReports, scrubbedPath],
             reportHashes: rep.reportHashes,
@@ -602,6 +739,7 @@ export async function runRealShiftCommand(
         sonarAfter: afterSnapshot,
         reportPaths: generatedReports,
         scrubbedLedgerPath: scrubbedPath,
+        ...(slackDelivery ? { slackDelivery } : {}),
       };
       console.log(JSON.stringify(payload, null, 2));
       return payload;
@@ -737,6 +875,12 @@ export async function runDoctorCommand(
     tirionCheck.ok &&
     Object.values(byokEnv).every(Boolean);
 
+  const slackEnv = {
+    SLACK_ENABLED: Boolean(env.SLACK_ENABLED?.trim() && env.SLACK_ENABLED.trim().toLowerCase() !== "false"),
+    SLACK_BOT_TOKEN: Boolean(env.SLACK_BOT_TOKEN?.trim()),
+    SLACK_CHANNEL_ID: Boolean(env.SLACK_CHANNEL_ID?.trim()),
+  };
+
   const report = {
     nodeVersion: process.version,
     git: gitCheck,
@@ -745,6 +889,7 @@ export async function runDoctorCommand(
     dockerRunnerImage: dockerImageCheck,
     tirionCli: { command: tirionCmd, ...tirionCheck },
     byokEnvConfigured: byokEnv,
+    slackEnvConfigured: slackEnv,
     judgeFakeModeReady: judgeFakeReady,
     fullLiveModeReady: fullLiveReady,
   };
@@ -754,8 +899,17 @@ export async function runDoctorCommand(
 
 export async function runReportCommand(
   args: readonly string[],
-  repoRoot: string = process.cwd()
-): Promise<{ exitCode: number; reportPaths?: string[] }> {
+  repoRoot: string = process.cwd(),
+  options: {
+    env?: Readonly<Record<string, string | undefined>>;
+    fetchImpl?: SlackFetchLike;
+    reportUrl?: string;
+  } = {}
+): Promise<{
+  exitCode: number;
+  reportPaths?: string[];
+  slackDelivery?: SlackNotificationOutcome;
+}> {
   const shiftId = getArg(args, "--shift-id") ?? "fake-s01";
   const shiftDir = resolve(repoRoot, getArg(args, "--out") ?? join("runs", shiftId));
   const ledgerPath = join(shiftDir, "ledger.jsonl");
@@ -770,14 +924,38 @@ export async function runReportCommand(
     ...(afterArg ? { afterPath: resolve(repoRoot, afterArg) } : {}),
     withOmegaNotes: args.includes("--llm"),
   });
+
+  let slackDelivery: SlackNotificationOutcome | undefined;
+  const shouldNotifySlack =
+    !args.includes("--no-slack") &&
+    (args.includes("--slack") ||
+      Boolean(options.fetchImpl) ||
+      !rep.report.summary.hasSynthetic);
+  if (shouldNotifySlack) {
+    slackDelivery = await notifySlackForShift({
+      report: rep.report,
+      shiftDir,
+      env: options.env ?? process.env,
+      reportUrl: getArg(args, "--report-url") ?? options.reportUrl,
+      force: args.includes("--force-slack"),
+      fetchImpl: options.fetchImpl,
+    });
+  }
+
   console.log(
     JSON.stringify(
-      { shiftId, shiftDir, reportPaths: rep.reportPaths, reportHashes: rep.reportHashes },
+      {
+        shiftId,
+        shiftDir,
+        reportPaths: rep.reportPaths,
+        reportHashes: rep.reportHashes,
+        ...(slackDelivery ? { slackDelivery } : {}),
+      },
       null,
       2
     )
   );
-  return { exitCode: 0, reportPaths: rep.reportPaths };
+  return { exitCode: 0, reportPaths: rep.reportPaths, slackDelivery };
 }
 
 export function runScrubCommand(

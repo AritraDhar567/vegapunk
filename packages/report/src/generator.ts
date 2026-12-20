@@ -288,6 +288,20 @@ function buildSonarHtmlSection(evidence?: SonarBeforeAfterEvidence): string {
   <p>Open Issues: <strong>${single.totalIssues}</strong> (Bugs ${single.bugs}, Vulnerabilities ${single.vulnerabilities}, Code Smells ${single.codeSmells}) · Tech Debt: <strong>${single.debtMinutes}m</strong></p>`;
 }
 
+/** Deterministic fallback sign-off notes for all six Vegapunk satellites. */
+export function buildDeterministicSatelliteNotes(
+  s: MorningReportSummary
+): Record<ReportSatelliteKey, string> {
+  return {
+    shaka: `Triaged ${s.attempted} issues; ${s.merged} cleared all evidence gates and ${s.needsHuman} await your review.`,
+    edison: `Dispatched Tirion fixes in isolated worktrees across ${s.attempted} issues.`,
+    pythagoras: `Verified tests and SonarQube PR gates; rejected ${s.rejected} fix(es) that failed checks.`,
+    york: `Shift spend tracked at $${s.costUsd.toFixed(2)} with ${s.debtMinutesBurned}m of tech debt burned.`,
+    atlas: `Patrolled main post-merge; executed ${s.rolledBack} rollback(s).`,
+    lilith: `Perimeter & security policy enforced (${s.needsHuman} sensitive item(s) held for human sign-off).`,
+  };
+}
+
 /** Generate deterministic Morning Report artifacts (Markdown, HTML, Discord message). */
 export function generateMorningReport(
   rawEvents: readonly LedgerEvent[],
@@ -301,14 +315,7 @@ export function generateMorningReport(
   const needsHumanRows = s.issues.filter((i) => i.finalState === "NEEDS_HUMAN");
   const mergedRows = s.issues.filter((i) => i.finalState === "MERGED");
 
-  const deterministicNotes: Record<ReportSatelliteKey, string> = {
-    shaka: `Triaged ${s.attempted} issues; ${s.merged} cleared all evidence gates and ${s.needsHuman} await your review.`,
-    edison: `Dispatched Tirion fixes in isolated worktrees across ${s.attempted} issues.`,
-    pythagoras: `Verified tests and SonarQube PR gates; rejected ${s.rejected} fix(es) that failed checks.`,
-    york: `Shift spend tracked at $${s.costUsd.toFixed(2)} with ${s.debtMinutesBurned}m of tech debt burned.`,
-    atlas: `Patrolled main post-merge; executed ${s.rolledBack} rollback(s).`,
-    lilith: `Perimeter & security policy enforced (${s.needsHuman} sensitive item(s) held for human sign-off).`,
-  };
+  const deterministicNotes = buildDeterministicSatelliteNotes(s);
 
   const sanitizedSatellites: ReportSatelliteKey[] = [];
   const pickNote = (key: ReportSatelliteKey): string => {
@@ -519,6 +526,7 @@ export function generateMorningReport(
     markdown,
     html,
     discordMessage: discordLines.join("\n"),
+    satelliteNotes: notes,
     ...(options.sonarEvidence ? { sonarEvidence: options.sonarEvidence } : {}),
     ...(sanitizedSatellites.length > 0 ? { sanitizedSatellites } : {}),
   };
