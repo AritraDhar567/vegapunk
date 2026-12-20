@@ -22,6 +22,9 @@ export interface ProvenanceRecord {
   prUrl?: string;
   sonarUrl?: string;
   branch?: string;
+  testsBefore?: string;
+  testsAfter?: string;
+  rationale?: string;
 }
 
 export interface BuildingState {
@@ -45,6 +48,9 @@ export interface DroneState {
   prUrl?: string;
   sonarUrl?: string;
   branch?: string;
+  testsBefore?: string;
+  testsAfter?: string;
+  rationale?: string;
   costUsd: number;
   debtMinutes: number;
   reason?: string;

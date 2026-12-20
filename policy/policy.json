@@ -5,6 +5,7 @@
   "concurrency": 2,
   "autoMerge": true,
   "maxChangedLines": 40,
+  "maxFixAttempts": 3,
   "neverAutoMerge": ["VULNERABILITY", "SECURITY_HOTSPOT"],
   "budget": {
     "maxUsd": 25,

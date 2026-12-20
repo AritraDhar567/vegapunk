@@ -234,6 +234,13 @@ export class ContainerTestRunnerAdapter implements TestRunnerPort {
     label: "before" | "after"
   ): Promise<TestRunSummary> {
     const detailed = await this.runDetailed(worktree, label);
+    const combinedFailure = !detailed.passed
+      ? [detailed.stderrTail, detailed.stdoutTail]
+          .map((s) => s.trim())
+          .filter(Boolean)
+          .join("\n")
+          .slice(-2500)
+      : undefined;
     return {
       passed: detailed.passed,
       total: detailed.total,
@@ -242,6 +249,7 @@ export class ContainerTestRunnerAdapter implements TestRunnerPort {
       ...(detailed.coveragePct !== undefined
         ? { coveragePct: detailed.coveragePct }
         : {}),
+      ...(combinedFailure ? { failureOutput: combinedFailure } : {}),
     };
   }
 }

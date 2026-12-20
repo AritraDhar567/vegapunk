@@ -1,0 +1,4 @@
+**Vegapunk Morning Report** (Shift `real-check-04`)
+• 1 attempted | 0 merged (evidence-gated) | 0 need you | 1 rejected | 0 rolled back
+• 0 crash(es) (0 step retry) | 0m debt burned | $0.73 spent | uptime 0h 40m 15s
+• SonarQube (Sourjya-Saha_marked): 104 -> 104 issues | 552m -> 552m debt

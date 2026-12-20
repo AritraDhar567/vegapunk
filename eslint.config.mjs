@@ -9,7 +9,21 @@ export default tseslint.config(
       "coverage/**",
       "runs/**",
       ".vegapunk/**",
-      ".omega/**"
+      ".omega/**",
+      "web/**",
+      "server/**",
+      "hooks/**",
+      ".claude/**",
+      ".satoru/**",
+      ".preview/**",
+      "nightshift-smoke/**",
+      "pixellab/**",
+      "refs/**",
+      "raw/**",
+      "tools/**",
+      "scripts/build-*.mjs",
+      "scripts/card.mjs",
+      "scripts/sync-agents.mjs"
     ]
   },
   js.configs.recommended,

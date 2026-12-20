@@ -52,10 +52,23 @@ const FIXED_SUPERVISOR_ID = "vegapunk-edison";
 export function buildTirionPrompt(
   issue: SonarIssue,
   attempt: number,
-  worktree?: string
+  worktree?: string,
+  feedback?: string
 ): string {
   const linePart = issue.line ? `:${issue.line}` : "";
   const targetPath = worktree ? join(worktree, issue.file) : issue.file;
+  const feedbackBlock = feedback?.trim()
+    ? [
+        "",
+        `=== PYTHAGORAS VERIFICATION FAILURE ON PREVIOUS ATTEMPT (NOW ON ATTEMPT ${attempt}) ===`,
+        feedback.trim(),
+        "",
+        "Retry instructions:",
+        `- Inspect the current state of ${targetPath} carefully before editing.`,
+        "- Fix BOTH the SonarQube issue AND every test, build, type, lint, or scope failure reported by Pythagoras above.",
+        "- Verify exact syntax (closing regex slashes, balanced brackets), project ESLint rules, and existing behavior.",
+      ]
+    : [];
   return [
     `Fix SonarQube issue ${issue.key} (attempt ${attempt}) cleanly while preserving exact runtime behavior.`,
     ...(worktree
@@ -68,6 +81,7 @@ export function buildTirionPrompt(
     `Severity: ${issue.severity}`,
     `Target file: ${targetPath}${linePart}`,
     `Message: ${issue.message}`,
+    ...feedbackBlock,
     "",
     "Constraints:",
     "- Keep changes minimal, scoped to the issue and directly related tests, and preserve exact semantics (do NOT break loop indexing or edge cases).",
@@ -158,9 +172,10 @@ export class TirionFixerAdapter implements FixerPort {
     issue: SonarIssue;
     worktree: string;
     attempt: number;
+    feedback?: string;
   }): Promise<FixerResult> {
     const timeoutSec = Math.max(30, Math.floor(this.timeoutMs / 1000));
-    const prompt = buildTirionPrompt(req.issue, req.attempt, req.worktree);
+    const prompt = buildTirionPrompt(req.issue, req.attempt, req.worktree, req.feedback);
 
     const args =
       this.baseArgs.length > 0
