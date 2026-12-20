@@ -268,6 +268,10 @@ function attachCityMiddlewares(middlewares: {
       watcher = watch(shift.ledgerPath, { persistent: false }, () => {
         pushLedgerDelta();
       });
+      watcher.on("error", () => {
+        watcher?.close();
+        watcher = null;
+      });
     } catch {
       // Polling interval below handles file creation/Windows watch edge cases
     }
