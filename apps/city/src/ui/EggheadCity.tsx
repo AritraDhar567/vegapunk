@@ -862,7 +862,8 @@ export default function EggheadCity({
                   droneBoxes,
                 });
                 return (
-                  <div
+                  <button
+                    type="button"
                     key={roomKey}
                     onClick={() => setSel({ k: "room", room: roomKey })}
                     className={`vp-room-hover ${isGlow ? "is-glowing" : ""} ${
@@ -904,7 +905,7 @@ export default function EggheadCity({
                         />
                       )}
                     </div>
-                  </div>
+                  </button>
                 );
               });
             })()}
@@ -1274,8 +1275,14 @@ export default function EggheadCity({
 
       {/* Character or Building Modal */}
       {sel && (
-        <div className="vp-modal-backdrop" onClick={() => setSel(null)}>
-          <div className="vp-modal-card" onClick={(e) => e.stopPropagation()}>
+        <div className="vp-modal-backdrop" role="presentation">
+          <button
+            type="button"
+            className="vp-modal-dismiss"
+            aria-label="Close details modal"
+            onClick={() => setSel(null)}
+          />
+          <div className="vp-modal-card">
             {sel.k === "agent" ? (
               (() => {
                 const st = snapshot.agents[sel.id];

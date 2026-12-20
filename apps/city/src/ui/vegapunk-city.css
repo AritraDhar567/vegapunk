@@ -1210,6 +1210,14 @@ body,
 
 .vp-room-hover {
   position: absolute;
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  text-align: inherit;
+  font: inherit;
+  color: inherit;
 }
 
 .vp-room-hover:hover .vp-room-label,
@@ -1732,7 +1740,21 @@ body,
   background: rgba(2, 5, 12, 0.84);
 }
 
+.vp-modal-dismiss {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
 .vp-modal-card {
+  position: relative;
+  z-index: 1;
   width: 100%;
   max-width: 560px;
   padding: 16px;

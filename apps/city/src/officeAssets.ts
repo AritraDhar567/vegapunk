@@ -47,74 +47,33 @@ export interface WorkHomeAssignment {
 
 export const OFFICE_MAP = "./assets/office/office_full_map.png";
 
-export const SPRITES: Record<string, CharacterSpriteAssets> = {
-  "shaka": {
-    "front": "./assets/characters/shaka/front_48.png",
-    "side": "./assets/characters/shaka/side_48.png",
-    "back": "./assets/characters/shaka/back_48.png",
-    "frontLarge": "./assets/characters/shaka/front_256.png",
-    "sideLarge": "./assets/characters/shaka/side_256.png",
-    "backLarge": "./assets/characters/shaka/back_256.png",
-    "portrait": "./assets/characters/shaka/portrait_128.png",
-    "portraitLarge": "./assets/characters/shaka/portrait_512.png",
-    "colour": "#f3b547"
-  },
-  "edison": {
-    "front": "./assets/characters/edison/front_48.png",
-    "side": "./assets/characters/edison/side_48.png",
-    "back": "./assets/characters/edison/back_48.png",
-    "frontLarge": "./assets/characters/edison/front_256.png",
-    "sideLarge": "./assets/characters/edison/side_256.png",
-    "backLarge": "./assets/characters/edison/back_256.png",
-    "portrait": "./assets/characters/edison/portrait_128.png",
-    "portraitLarge": "./assets/characters/edison/portrait_512.png",
-    "colour": "#4b9b3a"
-  },
-  "pythagoras": {
-    "front": "./assets/characters/pythagoras/front_48.png",
-    "side": "./assets/characters/pythagoras/side_48.png",
-    "back": "./assets/characters/pythagoras/back_48.png",
-    "frontLarge": "./assets/characters/pythagoras/front_256.png",
-    "sideLarge": "./assets/characters/pythagoras/side_256.png",
-    "backLarge": "./assets/characters/pythagoras/back_256.png",
-    "portrait": "./assets/characters/pythagoras/portrait_128.png",
-    "portraitLarge": "./assets/characters/pythagoras/portrait_512.png",
-    "colour": "#96ebea"
-  },
-  "york": {
-    "front": "./assets/characters/york/front_48.png",
-    "side": "./assets/characters/york/side_48.png",
-    "back": "./assets/characters/york/back_48.png",
-    "frontLarge": "./assets/characters/york/front_256.png",
-    "sideLarge": "./assets/characters/york/side_256.png",
-    "backLarge": "./assets/characters/york/back_256.png",
-    "portrait": "./assets/characters/york/portrait_128.png",
-    "portraitLarge": "./assets/characters/york/portrait_512.png",
-    "colour": "#865945"
-  },
-  "lilith": {
-    "front": "./assets/characters/lilith/front_48.png",
-    "side": "./assets/characters/lilith/side_48.png",
-    "back": "./assets/characters/lilith/back_48.png",
-    "frontLarge": "./assets/characters/lilith/front_256.png",
-    "sideLarge": "./assets/characters/lilith/side_256.png",
-    "backLarge": "./assets/characters/lilith/back_256.png",
-    "portrait": "./assets/characters/lilith/portrait_128.png",
-    "portraitLarge": "./assets/characters/lilith/portrait_512.png",
-    "colour": "#ec879b"
-  },
-  "atlas": {
-    "front": "./assets/characters/atlas/front_48.png",
-    "side": "./assets/characters/atlas/side_48.png",
-    "back": "./assets/characters/atlas/back_48.png",
-    "frontLarge": "./assets/characters/atlas/front_256.png",
-    "sideLarge": "./assets/characters/atlas/side_256.png",
-    "backLarge": "./assets/characters/atlas/back_256.png",
-    "portrait": "./assets/characters/atlas/portrait_128.png",
-    "portraitLarge": "./assets/characters/atlas/portrait_512.png",
-    "colour": "#39769b"
-  }
-};
+const SATELLITE_COLOURS = {
+  shaka: "#f3b547",
+  edison: "#4b9b3a",
+  pythagoras: "#96ebea",
+  york: "#865945",
+  lilith: "#ec879b",
+  atlas: "#39769b",
+} as const;
+
+function makeCharacterSprites(id: string, colour: string): CharacterSpriteAssets {
+  const base = `./assets/characters/${id}`;
+  return {
+    front: `${base}/front_48.png`,
+    side: `${base}/side_48.png`,
+    back: `${base}/back_48.png`,
+    frontLarge: `${base}/front_256.png`,
+    sideLarge: `${base}/side_256.png`,
+    backLarge: `${base}/back_256.png`,
+    portrait: `${base}/portrait_128.png`,
+    portraitLarge: `${base}/portrait_512.png`,
+    colour,
+  };
+}
+
+export const SPRITES: Record<string, CharacterSpriteAssets> = Object.fromEntries(
+  Object.entries(SATELLITE_COLOURS).map(([id, colour]) => [id, makeCharacterSprites(id, colour)])
+);
 
 export const ROOM_REGIONS: Record<string, RoomRect> = {
   "briefing": {
@@ -372,449 +331,36 @@ export interface CharacterAnimationAssets {
   doze?: AnimationStrip;
 }
 
-export const SPRITE_ANIMS: Record<string, CharacterAnimationAssets> = {
-  "atlas": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/atlas/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/atlas/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/atlas/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/atlas/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
+function makeStrip(id: string, name: string, fps: number): AnimationStrip {
+  return {
+    src: `./assets/characters/${id}/anims/${name}.png`,
+    frameCount: 9,
+    cellW: 256,
+    cellH: 256,
+    fps,
+  };
+}
+
+function makeCharacterAnims(id: string): CharacterAnimationAssets {
+  return {
+    move: {
+      south: makeStrip(id, "move_south", 10),
+      west: makeStrip(id, "move_west", 10),
+      north: makeStrip(id, "move_north", 10),
+      east: makeStrip(id, "move_east", 10),
     },
-    "work": {
-      "src": "./assets/characters/atlas/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/atlas/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/atlas/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/atlas/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/atlas/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/atlas/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  },
-  "edison": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/edison/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/edison/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/edison/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/edison/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
-    },
-    "work": {
-      "src": "./assets/characters/edison/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/edison/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/edison/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/edison/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/edison/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/edison/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  },
-  "lilith": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/lilith/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/lilith/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/lilith/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/lilith/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
-    },
-    "work": {
-      "src": "./assets/characters/lilith/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/lilith/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/lilith/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/lilith/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/lilith/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/lilith/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  },
-  "pythagoras": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/pythagoras/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/pythagoras/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/pythagoras/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/pythagoras/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
-    },
-    "work": {
-      "src": "./assets/characters/pythagoras/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/pythagoras/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/pythagoras/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/pythagoras/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/pythagoras/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/pythagoras/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  },
-  "shaka": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/shaka/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/shaka/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/shaka/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/shaka/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
-    },
-    "work": {
-      "src": "./assets/characters/shaka/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/shaka/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/shaka/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/shaka/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/shaka/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/shaka/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  },
-  "york": {
-    "move": {
-      "south": {
-        "src": "./assets/characters/york/anims/move_south.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "west": {
-        "src": "./assets/characters/york/anims/move_west.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "north": {
-        "src": "./assets/characters/york/anims/move_north.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      },
-      "east": {
-        "src": "./assets/characters/york/anims/move_east.png",
-        "frameCount": 9,
-        "cellW": 256,
-        "cellH": 256,
-        "fps": 10
-      }
-    },
-    "work": {
-      "src": "./assets/characters/york/anims/work.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "think": {
-      "src": "./assets/characters/york/anims/think.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "read": {
-      "src": "./assets/characters/york/anims/read.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "celebrate": {
-      "src": "./assets/characters/york/anims/celebrate.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "stressed": {
-      "src": "./assets/characters/york/anims/stressed.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    },
-    "doze": {
-      "src": "./assets/characters/york/anims/doze.png",
-      "frameCount": 9,
-      "cellW": 256,
-      "cellH": 256,
-      "fps": 8
-    }
-  }
-};
+    work: makeStrip(id, "work", 8),
+    think: makeStrip(id, "think", 8),
+    read: makeStrip(id, "read", 8),
+    celebrate: makeStrip(id, "celebrate", 8),
+    stressed: makeStrip(id, "stressed", 8),
+    doze: makeStrip(id, "doze", 8),
+  };
+}
+
+export const SPRITE_ANIMS: Record<string, CharacterAnimationAssets> = Object.fromEntries(
+  (["atlas", "edison", "lilith", "pythagoras", "shaka", "york"] as const).map((id) => [
+    id,
+    makeCharacterAnims(id),
+  ])
+);

@@ -125,20 +125,16 @@ export default function ShiftAudioPlayer({
       void ctxRef.current.resume().catch(() => {});
     }
 
-    const playPromise = audio.play();
-    if (playPromise && typeof playPromise.then === "function") {
-      playPromise
-        .then(() => {
-          setIsPlaying(true);
-          setAutoplayBlocked(false);
-        })
-        .catch(() => {
-          setIsPlaying(false);
-          setAutoplayBlocked(true);
-        });
-    } else {
-      setIsPlaying(true);
-    }
+    void audio
+      .play()
+      .then(() => {
+        setIsPlaying(true);
+        setAutoplayBlocked(false);
+      })
+      .catch(() => {
+        setIsPlaying(false);
+        setAutoplayBlocked(true);
+      });
   }, [isShiftActive, muted, userPaused]);
 
   // Retry once on user gesture if browser blocked initial unmuted autoplay

@@ -799,7 +799,6 @@ export function NightModeEffectsLayer(props: {
       width={MAP_W}
       height={MAP_H}
       data-testid={dataTestId}
-      aria-hidden="true"
       style={{
         position: "absolute",
         inset: 0,

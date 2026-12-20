@@ -33,6 +33,21 @@ const STEP_TO_UI_BUILDING: Record<string, UiBuildingId> = {
 type CityTab = "Office" | "Issues" | "Gates" | "Ledger" | "Report";
 const TABS: CityTab[] = ["Office", "Issues", "Gates", "Ledger", "Report"];
 
+function sanitizeShiftId(raw: string): string {
+  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "");
+  return safe.length > 0 ? safe : "default";
+}
+
+function buildApiUrl(endpoint: "shift" | "stream", shiftId: string, lastSeq?: number): string {
+  const safeShift = sanitizeShiftId(shiftId);
+  const url = new URL(endpoint === "shift" ? "./api/shift" : "./api/stream", window.location.href);
+  url.searchParams.set("shift", safeShift);
+  if (endpoint === "stream" && typeof lastSeq === "number" && Number.isFinite(lastSeq)) {
+    url.searchParams.set("lastSeq", String(Math.max(0, Math.trunc(lastSeq))));
+  }
+  return url.toString();
+}
+
 interface ShiftListItem {
   id: string;
   source: "runs" | "fixtures";
@@ -1266,10 +1281,9 @@ function App() {
               if (hadSig) {
                 void (async () => {
                   try {
-                    const metaRes = await fetch(
-                      `./api/shift?shift=${encodeURIComponent(selectedShiftIdRef.current)}`,
-                      { cache: "no-store" }
-                    );
+                    const metaRes = await fetch(buildApiUrl("shift", selectedShiftIdRef.current), {
+                      cache: "no-store",
+                    });
                     if (!metaRes.ok || cancelled) return;
                     const meta = (await metaRes.json()) as {
                       sonarEvidence?: SonarBeforeAfterEvidence | null;
@@ -1332,7 +1346,7 @@ function App() {
 
     void (async () => {
       try {
-        const res = await fetch(`./api/shift?shift=${encodeURIComponent(selectedShiftId)}`, {
+        const res = await fetch(buildApiUrl("shift", selectedShiftId), {
           cache: "no-store",
         });
         if (!res.ok) return;
@@ -1359,9 +1373,7 @@ function App() {
 
         if (streamMode === "live" && payload.source === "runs") {
           const lastSeq = valid.reduce((max, ev) => Math.max(max, ev.seq), 0);
-          es = new EventSource(
-            `./api/stream?shift=${encodeURIComponent(selectedShiftId)}&lastSeq=${lastSeq}`
-          );
+          es = new EventSource(buildApiUrl("stream", selectedShiftId, lastSeq));
           es.onopen = () => {
             if (!cancelled) setSseConnected(true);
           };

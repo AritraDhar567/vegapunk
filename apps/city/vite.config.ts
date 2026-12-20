@@ -98,6 +98,27 @@ function discoverShifts(): ShiftDescriptor[] {
   return shifts;
 }
 
+const SATELLITE_NAMES = new Set(["shaka", "edison", "pythagoras", "lilith", "york", "atlas"]);
+
+function parseSatelliteNoteLine(line: string): [string, string] | null {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith("- **")) return null;
+  const body = trimmed.slice(4);
+  const sepColonInside = body.indexOf(":**");
+  const sepColonOutside = body.indexOf("**:");
+  let sepIdx = -1;
+  if (sepColonInside !== -1 && (sepColonOutside === -1 || sepColonInside < sepColonOutside)) {
+    sepIdx = sepColonInside;
+  } else if (sepColonOutside !== -1) {
+    sepIdx = sepColonOutside;
+  }
+  if (sepIdx <= 0) return null;
+  const name = body.slice(0, sepIdx).trim().toLowerCase();
+  if (!SATELLITE_NAMES.has(name)) return null;
+  const note = body.slice(sepIdx + 3).trim();
+  return note ? [name, note] : null;
+}
+
 function loadSatelliteNotesFromReport(shift: ShiftDescriptor | null): Record<string, string> | null {
   if (!shift || shift.source !== "runs") return null;
   const mdPath = join(RUNS_DIR, shift.id, "report.md");
@@ -107,11 +128,9 @@ function loadSatelliteNotesFromReport(shift: ShiftDescriptor | null): Record<str
   if (idx === -1) return null;
   const notes: Record<string, string> = {};
   for (const line of raw.slice(idx).split(/\r?\n/)) {
-    const m = /^-\s+\*\*(shaka|edison|pythagoras|lilith|york|atlas)(?::\*\*|\*\*:)\s*(.+)$/i.exec(
-      line.trim()
-    );
-    if (m?.[1] && m[2]) {
-      notes[m[1].toLowerCase()] = m[2].trim();
+    const parsed = parseSatelliteNoteLine(line);
+    if (parsed) {
+      notes[parsed[0]] = parsed[1];
     }
   }
   return Object.keys(notes).length > 0 ? notes : null;
