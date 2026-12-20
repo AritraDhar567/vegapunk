@@ -14,6 +14,7 @@ import {
   runCli,
   runDoctorCommand,
   runRealShiftCommand,
+  runReplayBundleCommand,
   runScrubCommand,
   runSnapshotCommand,
   runStatusCommand,
@@ -71,6 +72,8 @@ describe("scripts/vegapunk CLI", () => {
         "shift",
         "--fake",
         "--clean",
+        "--step-delay-ms",
+        "1",
         "--shift-id",
         "cli-test",
         "--out",
@@ -651,5 +654,109 @@ describe("scripts/vegapunk CLI", () => {
     expect(doc.report.fullLiveModeReady).toBe(false);
     expect(JSON.stringify(doc.report)).not.toContain("nvapi-secret-xyz");
     expect(JSON.stringify(doc.report)).not.toContain("sonar-secret-xyz");
+  });
+
+  it("exports multi-run static replay bundles with scrubbed ledgers and metadata", async () => {
+    const work = makeTempDir("vp-replay-bundle-");
+    const runsDir = join(work, "runs");
+    const runA = join(runsDir, "run-alpha");
+    const outDir = join(work, "public", "shifts");
+    mkdirSync(runA, { recursive: true });
+    writeFileSync(
+      join(runA, "ledger.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        id: "run-alpha:shift:shift_started:1",
+        seq: 1,
+        ts: "2026-12-20T01:00:00Z",
+        shiftId: "run-alpha",
+        agent: "atlas",
+        type: "shift_started",
+        message: "Token secret_replay_tok in path",
+      })}\n`,
+      "utf8"
+    );
+    writeFileSync(
+      join(runA, "sonar-before.json"),
+      JSON.stringify({ projectKey: "srinjoy356_darkreader", totalIssues: 186 }),
+      "utf8"
+    );
+    writeFileSync(
+      join(runA, "report.md"),
+      "# Report\n\n## Satellite Sign-Off\n- **Shaka**: Selected high-value src work.\n",
+      "utf8"
+    );
+
+    const res = runReplayBundleCommand(
+      ["--runs-dir", runsDir, "--out", outDir, "--clean"],
+      work,
+      { SONAR_TOKEN: "secret_replay_tok" }
+    );
+    expect(res.exitCode).toBe(0);
+    expect(res.shifts).toHaveLength(1);
+    expect(res.shifts[0]?.id).toBe("run-alpha");
+    expect(res.shifts[0]?.eventCount).toBe(1);
+    expect(res.shifts[0]?.hasReport).toBe(true);
+    expect(res.shifts[0]?.hasSonarEvidence).toBe(true);
+    const jsonl = readFileSync(join(outDir, "run-alpha.jsonl"), "utf8");
+    expect(jsonl).not.toContain("secret_replay_tok");
+    const meta = JSON.parse(readFileSync(join(outDir, "run-alpha.meta.json"), "utf8")) as {
+      sonarEvidence?: { before?: { totalIssues?: number } };
+      satelliteNotes?: Record<string, string>;
+    };
+    expect(meta.sonarEvidence?.before?.totalIssues).toBe(186);
+    expect(meta.satelliteNotes?.shaka).toContain("Selected high-value src work.");
+    const indexJson = JSON.parse(readFileSync(join(outDir, "index.json"), "utf8")) as {
+      shifts: Array<{ id: string }>;
+    };
+    expect(indexJson.shifts[0]?.id).toBe("run-alpha");
+
+    // Second run with pre-scrubbed ledger, invalid/non-object JSON snapshots, :**, empty dir, and runCli dispatch
+    const runB = join(runsDir, "run-beta");
+    mkdirSync(runB, { recursive: true });
+    mkdirSync(join(runsDir, "empty-dir"), { recursive: true });
+    writeFileSync(
+      join(runB, "ledger.scrubbed.jsonl"),
+      `${JSON.stringify({
+        v: 1,
+        id: "run-beta:shift:shift_started:1",
+        seq: 1,
+        ts: "2026-12-20T02:00:00Z",
+        shiftId: "run-beta",
+        agent: "york",
+        type: "shift_started",
+        message: "Clean pre-scrubbed run",
+      })}\n`,
+      "utf8"
+    );
+    writeFileSync(join(runB, "sonar-before.json"), "[]", "utf8");
+    writeFileSync(join(runB, "sonar-after.json"), "{not-json", "utf8");
+    writeFileSync(
+      join(runB, "report.md"),
+      "# Report\n\n## Satellite Sign-Off\n- **York:** Budget protected.\n",
+      "utf8"
+    );
+    writeFileSync(join(outDir, "stale.tmp"), "remove-me", "utf8");
+
+    const cliExit = await runCli(
+      ["replay-bundle", "--runs-dir", runsDir, "--out", outDir, "--clean"],
+      work
+    );
+    expect(cliExit).toBe(0);
+    expect(existsSync(join(outDir, "stale.tmp"))).toBe(false);
+    const metaB = JSON.parse(readFileSync(join(outDir, "run-beta.meta.json"), "utf8")) as {
+      sonarEvidence?: unknown;
+      satelliteNotes?: Record<string, string>;
+    };
+    expect(metaB.sonarEvidence).toBeNull();
+    expect(metaB.satelliteNotes?.york).toContain("Budget protected.");
+
+    // Missing runs directory produces an empty index cleanly
+    const missingRes = runReplayBundleCommand(
+      ["--runs-dir", join(work, "missing-runs"), "--out", join(work, "empty-out")],
+      work
+    );
+    expect(missingRes.exitCode).toBe(0);
+    expect(missingRes.shifts).toEqual([]);
   });
 });
