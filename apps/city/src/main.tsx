@@ -33,19 +33,29 @@ const STEP_TO_UI_BUILDING: Record<string, UiBuildingId> = {
 type CityTab = "Office" | "Issues" | "Gates" | "Ledger" | "Report";
 const TABS: CityTab[] = ["Office", "Issues", "Gates", "Ledger", "Report"];
 
+const SAFE_SHIFT_ALPHABET = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
+
 function sanitizeShiftId(raw: string): string {
-  const safe = raw.replace(/[^A-Za-z0-9._-]/g, "");
-  return safe.length > 0 ? safe : "default";
+  let out = "";
+  for (let i = 0; i < raw.length; i += 1) {
+    const idx = SAFE_SHIFT_ALPHABET.indexOf(raw[i] ?? "");
+    if (idx !== -1) {
+      out += SAFE_SHIFT_ALPHABET[idx];
+    }
+  }
+  return out.length > 0 ? out : "default";
 }
 
 function buildApiUrl(endpoint: "shift" | "stream", shiftId: string, lastSeq?: number): string {
   const safeShift = sanitizeShiftId(shiftId);
-  const url = new URL(endpoint === "shift" ? "./api/shift" : "./api/stream", window.location.href);
-  url.searchParams.set("shift", safeShift);
-  if (endpoint === "stream" && typeof lastSeq === "number" && Number.isFinite(lastSeq)) {
-    url.searchParams.set("lastSeq", String(Math.max(0, Math.trunc(lastSeq))));
+  if (endpoint === "stream") {
+    const seq =
+      typeof lastSeq === "number" && Number.isFinite(lastSeq)
+        ? Math.max(0, Math.trunc(lastSeq))
+        : 0;
+    return `./api/stream?shift=${safeShift}&lastSeq=${seq}`;
   }
-  return url.toString();
+  return `./api/shift?shift=${safeShift}`;
 }
 
 interface ShiftListItem {
