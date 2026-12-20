@@ -992,4 +992,77 @@ describe("core: LilithAdversarialGate (adversarial_check)", () => {
       )
     ).toBe(true);
   });
+
+  it("retries Edison with Pythagoras failure output until tests pass, then triggers Lilith and merges", async () => {
+    const dir = makeTempDir("vp-retry-loop-");
+    const ports = createFakePorts([sampleIssue]);
+    const fixCalls: Array<{ attempt: number; feedback?: string }> = [];
+
+    ports.fixer = {
+      fake: true,
+      async fix(req) {
+        fixCalls.push({ attempt: req.attempt, feedback: req.feedback });
+        return {
+          ok: true,
+          summary: `Attempt ${req.attempt} fix`,
+          costUsd: 0.11,
+        };
+      },
+    };
+
+    let afterCalls = 0;
+    const origRun = ports.testRunner.run.bind(ports.testRunner);
+    ports.testRunner.run = async (worktree, label) => {
+      if (label === "after") {
+        afterCalls += 1;
+        if (afterCalls === 1) {
+          return {
+            passed: false,
+            total: 2676,
+            failed: 1,
+            durationMs: 1200,
+            failureOutput: "ESLint: Unexpected 'void' (no-void) in src/helpers.ts:10",
+          };
+        }
+      }
+      return origRun(worktree, label);
+    };
+
+    const promptWithFeedback = buildTirionPrompt(
+      sampleIssue,
+      2,
+      join(dir, "wt"),
+      "ESLint: Unexpected 'void' (no-void)"
+    );
+    expect(promptWithFeedback).toContain("PYTHAGORAS VERIFICATION FAILURE");
+    expect(promptWithFeedback).toContain("ESLint: Unexpected 'void' (no-void)");
+
+    const daemon = new VegapunkDaemon({
+      shiftId: "retry-loop",
+      shiftDir: join(dir, "shift"),
+      stateDir: join(dir, "state"),
+      policy: { ...TEST_POLICY, concurrency: 1, maxFixAttempts: 3 },
+      ports,
+      synthetic: true,
+      extraGates: [new LilithAdversarialGate()],
+      heartbeatIntervalMs: 0,
+      gatePollIntervalMs: 1,
+      patrolTicks: 1,
+    });
+
+    const summary = await daemon.run();
+    expect(fixCalls).toHaveLength(2);
+    expect(fixCalls[0]?.attempt).toBe(1);
+    expect(fixCalls[0]?.feedback).toBeUndefined();
+    expect(fixCalls[1]?.attempt).toBe(2);
+    expect(fixCalls[1]?.feedback).toContain("no-void");
+    expect(afterCalls).toBe(2);
+
+    expect(summary.outcomes[0]?.finalState).toBe("MERGED");
+    expect(summary.outcomes[0]?.costUsd).toBe(0.22);
+
+    const events = readLedger(join(dir, "shift", "ledger.jsonl"));
+    expect(events.some((e) => e.agent === "lilith" && e.type === "gate_result")).toBe(true);
+    expect(events.some((e) => e.type === "pr_merged")).toBe(true);
+  });
 });

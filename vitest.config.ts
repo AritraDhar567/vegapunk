@@ -15,8 +15,14 @@ export default defineConfig({
         "**/*.spec.ts",
         "**/dist/**",
         "apps/city/src/main.ts",
+        "apps/city/src/main.tsx",
         "apps/city/src/index.ts",
-        "apps/city/src/render/**"
+        "apps/city/src/render/**",
+        "apps/city/src/ui/**/*.tsx",
+        "apps/city/src/ui/AgentMovement.ts",
+        "apps/city/src/ui/uiAssets.ts",
+        "apps/city/src/ui/city-types.ts",
+        "apps/city/src/state/types.ts"
       ]
     }
   }

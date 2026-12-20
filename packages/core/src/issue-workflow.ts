@@ -1,3 +1,5 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import {
   AgentWorkflowRunner,
   OmegaRuntime,
@@ -69,6 +71,38 @@ export interface IssueWorkflowDeps {
 }
 
 const WORKFLOW_ID = "vegapunk-issue-v1";
+const execFileAsync = promisify(execFile);
+
+async function readWorktreeDiffSafe(worktree: string): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync("git", ["diff", "--unified=3"], {
+      cwd: worktree,
+      timeout: 5_000,
+    });
+    return stdout.trim().slice(0, 2_000);
+  } catch {
+    return "";
+  }
+}
+
+function formatPythagorasFeedback(params: {
+  gates: readonly GateResult[];
+  failureOutput?: string;
+  diff: string;
+}): string {
+  const failedLines = params.gates
+    .filter((g) => g.status !== "pass")
+    .map((g) => `- ${g.gateId} [${g.status}]: ${g.reason}`);
+  return [
+    ...failedLines,
+    ...(params.failureOutput?.trim()
+      ? ["", "Test / lint / build output (tail):", params.failureOutput.trim()]
+      : []),
+    ...(params.diff.trim()
+      ? ["", "Current worktree git diff:", params.diff.trim()]
+      : []),
+  ].join("\n");
+}
 
 /** Builds the linear 11-step Omega workflow definition for one issue. */
 export function buildIssueWorkflowDefinition(): AgentWorkflow {
@@ -124,7 +158,7 @@ export function buildIssueWorkflowDefinition(): AgentWorkflow {
           shiftId: "{{input.shiftId}}",
           branch: "{{nodes.commit_push.content.branch}}",
           localPassed: "{{nodes.local_checks.content.localPassed}}",
-          fixSummary: "{{nodes.fix.content.summary}}",
+          fixSummary: "{{nodes.local_checks.content.latestFixSummary}}",
           localGates: "{{nodes.local_checks.content.gates}}",
           attempt: "{{input.attempt}}",
         },
@@ -167,6 +201,7 @@ export function buildIssueWorkflowDefinition(): AgentWorkflow {
           issue: "{{input.issue}}",
           outcome: "{{nodes.merge_or_queue.content}}",
           costUsd: "{{nodes.fix.content.costUsd}}",
+          retryCostUsd: "{{nodes.local_checks.content.retryCostUsd}}",
           attempt: "{{input.attempt}}",
         },
       }),
@@ -381,111 +416,210 @@ export function createIssueToolRegistry(deps: IssueWorkflowDeps): ToolRegistry {
       maybeInjectCrash("local_checks", "before", issue.key);
       emitStepStarted(issue.key, "local_checks", attempt);
 
-      if (!fixOk) {
-        const failedGate: GateResult = {
-          gateId: "fixer_completed",
-          status: "fail",
-          reason: fixSummary,
-          evidence: {},
-        };
-        ledger.append({
-          subject: `${issue.key}:fixer_completed`,
-          attempt,
-          agent: "pythagoras",
-          type: "gate_result",
-          issueKey: issue.key,
-          message: `Gate fixer_completed failed for ${issue.key}: ${fixSummary}`,
-          data: { gate: failedGate },
-        });
-        emitStepCompleted(issue.key, "local_checks", attempt);
-        maybeInjectCrash("local_checks", "after", issue.key);
-        return { localPassed: false, gates: [failedGate] };
-      }
-
-      if (beforeError) {
-        const inconclusiveGate: GateResult = {
-          gateId: "tests_green",
-          status: "inconclusive",
-          reason: `Baseline test run failed to execute cleanly: ${beforeError}`,
-          evidence: { phase: "before", error: beforeError },
-        };
-        ledger.append({
-          subject: `${issue.key}:tests_green`,
-          attempt,
-          agent: "pythagoras",
-          type: "gate_result",
-          issueKey: issue.key,
-          message: `Gate tests_green: inconclusive (${inconclusiveGate.reason})`,
-          data: { gate: inconclusiveGate },
-        });
-        emitStepCompleted(issue.key, "local_checks", attempt);
-        maybeInjectCrash("local_checks", "after", issue.key);
-        return { localPassed: false, gates: [inconclusiveGate] };
-      }
-
-      let testsGate: GateResult;
       let before = beforeSummary;
-      let after: TestRunSummary | undefined;
-      try {
-        before ??= await ports.testRunner.run(worktree, "before");
-        after = await ports.testRunner.run(worktree, "after");
-        const noRegression = after.passed && after.failed <= before.failed;
-        testsGate = {
-          gateId: "tests_green",
-          status: noRegression ? "pass" : "fail",
-          reason: noRegression
-            ? `Tests passed (${after.total - after.failed}/${after.total})`
-            : `Tests failed (${after.failed} failed after edit vs ${before.failed} before)`,
-          evidence: { before, after },
-        };
-      } catch (err) {
-        const msg = err instanceof Error ? err.message : String(err);
-        testsGate = {
-          gateId: "tests_green",
-          status: "inconclusive",
-          reason: `After-edit test run failed to execute cleanly: ${msg}`,
-          evidence: { phase: "after", error: msg },
-        };
-      }
-
-      const scopeGate: GateResult = deps.localScopeGate
-        ? await deps.localScopeGate.run({ issue, worktree, prNumber: 0, policy })
-        : {
-            gateId: "scope_ok",
-            status: "pass",
-            reason: `Changes scoped to ${issue.file}`,
-            evidence: { expectedFile: issue.file },
+      const runVerificationAttempt = async (
+        runAttempt: number,
+        okToCheck: boolean,
+        summaryText: string
+      ): Promise<{
+        localPassed: boolean;
+        gates: GateResult[];
+        hasInconclusive: boolean;
+        failureOutput?: string;
+      }> => {
+        if (!okToCheck) {
+          const failedGate: GateResult = {
+            gateId: "fixer_completed",
+            status: "fail",
+            reason: summaryText,
+            evidence: {},
           };
+          ledger.append({
+            subject: `${issue.key}:fixer_completed`,
+            attempt: runAttempt,
+            agent: "pythagoras",
+            type: "gate_result",
+            issueKey: issue.key,
+            message: `Gate fixer_completed failed for ${issue.key}: ${summaryText}`,
+            data: { gate: failedGate },
+          });
+          return { localPassed: false, gates: [failedGate], hasInconclusive: false };
+        }
 
-      const localPassed =
-        testsGate.status === "pass" && scopeGate.status === "pass";
-      const gates = [testsGate, scopeGate];
-      for (const gate of gates) {
-        ledger.append({
-          subject: `${issue.key}:${gate.gateId}`,
-          attempt,
-          agent: "pythagoras",
-          type: "gate_result",
-          issueKey: issue.key,
-          ...(localPassed && gate.gateId === "scope_ok"
-            ? { state: "VERIFIED" as const }
-            : {}),
-          message: `Gate ${gate.gateId}: ${gate.status} (${gate.reason})`,
-          data: { gate },
-          ...(before && after
-            ? {
-                evidence: {
-                  testsBefore: `${before.total - before.failed}/${before.total}`,
-                  testsAfter: `${after.total - after.failed}/${after.total}`,
-                },
-              }
-            : {}),
+        if (beforeError) {
+          const inconclusiveGate: GateResult = {
+            gateId: "tests_green",
+            status: "inconclusive",
+            reason: `Baseline test run failed to execute cleanly: ${beforeError}`,
+            evidence: { phase: "before", error: beforeError },
+          };
+          ledger.append({
+            subject: `${issue.key}:tests_green`,
+            attempt: runAttempt,
+            agent: "pythagoras",
+            type: "gate_result",
+            issueKey: issue.key,
+            message: `Gate tests_green: inconclusive (${inconclusiveGate.reason})`,
+            data: { gate: inconclusiveGate },
+          });
+          return { localPassed: false, gates: [inconclusiveGate], hasInconclusive: true };
+        }
+
+        let testsGate: GateResult;
+        let after: TestRunSummary | undefined;
+        try {
+          before ??= await ports.testRunner.run(worktree, "before");
+          after = await ports.testRunner.run(worktree, "after");
+          const noRegression = after.passed && after.failed <= before.failed;
+          testsGate = {
+            gateId: "tests_green",
+            status: noRegression ? "pass" : "fail",
+            reason: noRegression
+              ? `Tests passed (${after.total - after.failed}/${after.total})`
+              : `Tests failed (${after.failed} failed after edit vs ${before.failed} before)`,
+            evidence: { before, after },
+          };
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          testsGate = {
+            gateId: "tests_green",
+            status: "inconclusive",
+            reason: `After-edit test run failed to execute cleanly: ${msg}`,
+            evidence: { phase: "after", error: msg },
+          };
+        }
+
+        const scopeGate: GateResult = deps.localScopeGate
+          ? await deps.localScopeGate.run({ issue, worktree, prNumber: 0, policy })
+          : {
+              gateId: "scope_ok",
+              status: "pass",
+              reason: `Changes scoped to ${issue.file}`,
+              evidence: { expectedFile: issue.file },
+            };
+
+        const passed = testsGate.status === "pass" && scopeGate.status === "pass";
+        const attemptGates = [testsGate, scopeGate];
+        for (const gate of attemptGates) {
+          ledger.append({
+            subject: `${issue.key}:${gate.gateId}`,
+            attempt: runAttempt,
+            agent: "pythagoras",
+            type: "gate_result",
+            issueKey: issue.key,
+            ...(passed && gate.gateId === "scope_ok"
+              ? { state: "VERIFIED" as const }
+              : {}),
+            message: `Gate ${gate.gateId}: ${gate.status} (${gate.reason})`,
+            data: { gate },
+            ...(before && after
+              ? {
+                  evidence: {
+                    testsBefore: `${before.total - before.failed}/${before.total}`,
+                    testsAfter: `${after.total - after.failed}/${after.total}`,
+                  },
+                }
+              : {}),
+          });
+        }
+
+        return {
+          localPassed: passed,
+          gates: attemptGates,
+          hasInconclusive: attemptGates.some((g) => g.status === "inconclusive"),
+          failureOutput: after?.failureOutput,
+        };
+      };
+
+      const maxFixAttempts = policy.maxFixAttempts ?? 3;
+      let currentAttempt = attempt;
+      let latestFixSummary = fixSummary;
+      let retryCostUsd = 0;
+
+      let check = await runVerificationAttempt(currentAttempt, fixOk, fixSummary);
+
+      while (
+        !check.localPassed &&
+        !check.hasInconclusive &&
+        currentAttempt < maxFixAttempts &&
+        york.canRunFixer(ports.clock.now())
+      ) {
+        const scopeFailed = check.gates.some(
+          (g) => g.gateId === "scope_ok" && g.status === "fail"
+        );
+        const diffBeforeRetry = await readWorktreeDiffSafe(worktree);
+        const feedback = formatPythagorasFeedback({
+          gates: check.gates,
+          failureOutput: check.failureOutput,
+          diff: diffBeforeRetry,
         });
+
+        if (scopeFailed) {
+          await ports.worktree.reset(issue.key).catch(() => undefined);
+        }
+
+        currentAttempt += 1;
+        ledger.append({
+          subject: issue.key,
+          attempt: currentAttempt,
+          agent: "edison",
+          type: "fix_started",
+          issueKey: issue.key,
+          state: "FIXING",
+          message: `Edison retrying Tirion fix for ${issue.key} (attempt ${currentAttempt}/${maxFixAttempts}) with Pythagoras feedback`,
+        });
+
+        const retryRes = await ports.fixer.fix({
+          issue,
+          worktree,
+          attempt: currentAttempt,
+          feedback,
+        });
+        const runCost = retryRes.costUsd ?? 0;
+        retryCostUsd = Number((retryCostUsd + runCost).toFixed(6));
+        const budgetSnap = york.recordFixerRun(runCost, ports.clock.now());
+        ledger.append({
+          subject: `${issue.key}:budget`,
+          attempt: currentAttempt,
+          agent: "york",
+          type: "budget_update",
+          issueKey: issue.key,
+          message: `York recorded $${runCost.toFixed(4)} (${budgetSnap.tirionRuns}/${budgetSnap.maxTirionRuns} runs)`,
+          data: {
+            usdSpent: budgetSnap.usdSpent,
+            tirionRuns: budgetSnap.tirionRuns,
+          },
+          evidence: { costUsd: runCost },
+        });
+
+        latestFixSummary = retryRes.summary;
+        if (retryRes.ok) {
+          ledger.append({
+            subject: issue.key,
+            attempt: currentAttempt,
+            agent: "edison",
+            type: "fix_produced",
+            issueKey: issue.key,
+            state: "FIXED_LOCAL",
+            message: `Edison produced retry fix #${currentAttempt} for ${issue.key}: ${retryRes.summary}`,
+            evidence: { costUsd: runCost },
+          });
+        }
+
+        check = await runVerificationAttempt(currentAttempt, retryRes.ok, retryRes.summary);
+        if (!retryRes.ok) {
+          break;
+        }
       }
 
       emitStepCompleted(issue.key, "local_checks", attempt);
       maybeInjectCrash("local_checks", "after", issue.key);
-      return { localPassed, gates };
+      return {
+        localPassed: check.localPassed,
+        gates: check.gates,
+        retryCostUsd,
+        latestFixSummary,
+      };
     }
   );
 
@@ -897,6 +1031,7 @@ export function createIssueToolRegistry(deps: IssueWorkflowDeps): ToolRegistry {
       decision: DecisionOutcome;
     };
     costUsd: number;
+    retryCostUsd?: number;
     attempt: number;
   }>(
     "vp_record",
@@ -905,14 +1040,16 @@ export function createIssueToolRegistry(deps: IssueWorkflowDeps): ToolRegistry {
       issue: "object",
       outcome: "object",
       costUsd: "number",
+      retryCostUsd: "number",
       attempt: "number",
     },
-    async ({ issue, outcome, costUsd, attempt }): Promise<IssueWorkflowOutcome> => {
+    async ({ issue, outcome, costUsd, retryCostUsd = 0, attempt }): Promise<IssueWorkflowOutcome> => {
       maybeInjectCrash("record", "before", issue.key);
       emitStepStarted(issue.key, "record", attempt);
       await ports.worktree.remove(issue.key);
       emitStepCompleted(issue.key, "record", attempt);
       maybeInjectCrash("record", "after", issue.key);
+      const totalCostUsd = Number((costUsd + retryCostUsd).toFixed(6));
       return {
         issueKey: issue.key,
         finalState: outcome.finalState,
@@ -920,7 +1057,7 @@ export function createIssueToolRegistry(deps: IssueWorkflowDeps): ToolRegistry {
         ...(outcome.prUrl !== null ? { prUrl: outcome.prUrl } : {}),
         branch: outcome.branch,
         ...(outcome.commitSha !== null ? { commitSha: outcome.commitSha } : {}),
-        costUsd,
+        costUsd: totalCostUsd,
         decision: outcome.decision,
       };
     }

@@ -78,6 +78,8 @@ describe("ContainerTestRunnerAdapter", () => {
       expect(failRes.passed).toBe(false);
       expect(failRes.total).toBe(425);
       expect(failRes.failed).toBe(1);
+      expect(failRes.failureOutput).toContain("assertion error");
+      expect(failRes.failureOutput).toContain("fail 1");
     } finally {
       rmSync(wt, { recursive: true, force: true });
     }

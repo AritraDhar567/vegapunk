@@ -1,0 +1,47 @@
+2026-12-20T15:57:08+05:30 #0001 system     shift_started | Vegapunk shift real-check-01 started
+2026-12-20T15:57:08+05:30 #0002 shaka      batch_selected | Shaka queued 1 issues for night shift
+2026-12-20T15:57:08+05:30 #0003 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step claim started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T15:57:08+05:30 #0004 shaka      issue_claimed (AaKIaQifv2QS2ug_3gv5) [CLAIMED] | Shaka claimed AaKIaQifv2QS2ug_3gv5 (MAJOR BUG)
+2026-12-20T15:57:08+05:30 #0005 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step claim completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T15:57:08+05:30 #0006 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step prepare_wt started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T15:58:02+05:30 #0007 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step prepare_wt completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T15:58:02+05:30 #0008 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step fix started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T15:58:02+05:30 #0009 edison     fix_started (AaKIaQifv2QS2ug_3gv5) [FIXING] | Edison started Tirion fix for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:00:44+05:30 #0010 york       budget_update (AaKIaQifv2QS2ug_3gv5) | York recorded $0.1807 (1/80 runs)
+2026-12-20T16:00:44+05:30 #0011 edison     fix_produced (AaKIaQifv2QS2ug_3gv5) [FIXED_LOCAL] | Edison produced local fix for AaKIaQifv2QS2ug_3gv5: The fix has been applied successfully. Here's a summary:
+
+**Exact change made:**
+- **File:** `C:\Users\Sourjya Saha\Desktop\Vegapunk\.vegapunk\wt\real-check-01\AaKIaQifv2QS2ug_3gv5\src\Instance.ts`
+- **Line 406:** Changed `this.walkTokensWithExtensions(tokens, opt.walkTokens, opt.extensions);` to `void this.walkTokensWithExtensions(tokens, opt.walkTokens, opt.extensions);`
+
+**Why this fix:**
+- SonarQube issue `typescript:S9383` flags "An array of Promises may be unintentional"
+- The `walkTokensWithExtensions` method returns `MaybePromise[]` (an array of `void | Promise<void>`)
+- In the synchronous parse path, the return value was being implicitly discarded, but SonarQube treats unhandled promise arrays as a potential issue
+- The asynchronous path (line 387) already correctly uses `await Promise.all(...)` to handle these promises
+- Adding `void` explicitly marks the expression as ignored, which is one of SonarQube's three suggested solutions, while preserving exact runtime semantics:
+  - The function still executes with the same arguments
+  - The return value was already being discarded (now explicitly)
+  - No async behavior is introduced in the sync path
+  - Loop indexing and edge cases are completely preserved
+2026-12-20T16:00:44+05:30 #0012 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step fix completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:00:44+05:30 #0013 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step local_checks started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0014 pythagoras gate_result (AaKIaQifv2QS2ug_3gv5) | Gate tests_green: fail (Tests failed (1 failed after edit vs 0 before))
+2026-12-20T16:01:20+05:30 #0015 pythagoras gate_result (AaKIaQifv2QS2ug_3gv5) | Gate scope_ok: pass (Changes scoped to src/Instance.ts (2/40 lines))
+2026-12-20T16:01:20+05:30 #0016 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step local_checks completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0017 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step commit_push started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0018 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step commit_push completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0019 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step open_pr started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0020 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step open_pr completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0021 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step sonar_gate started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0022 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step sonar_gate completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0023 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step decide started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0024 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step decide completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:20+05:30 #0025 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step merge_or_queue started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:25+05:30 #0026 pythagoras issue_rejected (AaKIaQifv2QS2ug_3gv5) [REJECTED] | Rejected AaKIaQifv2QS2ug_3gv5: tests_green: Tests failed (1 failed after edit vs 0 before)
+2026-12-20T16:01:25+05:30 #0027 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step merge_or_queue completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:25+05:30 #0028 system     step_started (AaKIaQifv2QS2ug_3gv5) | Step record started for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:25+05:30 #0029 system     step_completed (AaKIaQifv2QS2ug_3gv5) | Step record completed for AaKIaQifv2QS2ug_3gv5
+2026-12-20T16:01:26+05:30 #0030 atlas      patrol_tick | Atlas patrol #1: main ciGreen=true, sonarGateOk=true
+2026-12-20T16:01:55+05:30 #0031 system     report_written | Morning report generated for shift real-check-01
+2026-12-20T16:01:55+05:30 #0032 system     shift_ended | Shift real-check-01 ended (1 issues processed, $0.1807 spent)

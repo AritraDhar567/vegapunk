@@ -1,0 +1,52 @@
+@import url('https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap');
+.city{position:relative;height:100vh;overflow:hidden;background:#050b2e;color:#e6f0ff;font:9px/1.5 'Press Start 2P',monospace;image-rendering:pixelated}
+.city svg.map{position:absolute;inset:0;width:100%;height:100%;touch-action:none;cursor:grab}
+.panel{position:absolute;background:#070d3aee;border:3px solid #2a6bff;box-shadow:0 0 0 2px #050b2e,0 0 12px #2a6bff88;padding:8px}
+.panel h3{margin:0 0 6px;font-size:10px;color:#7fe8ff;font-weight:400}
+.hdr{top:8px;left:8px;right:8px;display:flex;justify-content:space-between;align-items:center;padding:6px 12px}
+.title{font-size:18px;color:#7fe8ff;text-shadow:0 0 8px #2a6bff}
+.live{color:#3dff9a}.demo{color:#ffc83d}
+.crew{top:70px;left:8px;width:190px}.crew .row{display:flex;gap:6px;align-items:center;padding:5px 0;cursor:pointer}
+.dot{width:8px;height:8px;flex:none}.small{font-size:7px;color:#9fb4ff}
+.right{top:70px;right:8px;width:230px}.activity{top:230px;right:8px;width:230px;max-height:calc(100vh - 340px);overflow:hidden}
+.activity .ev{padding:4px 0 4px 8px;border-left:3px solid var(--c);margin-bottom:4px;font-size:7px}
+.bottom{position:absolute;bottom:48px;left:8px;right:8px;display:flex;gap:10px}.bottom .panel{position:static;flex:1}
+.bar{height:12px;background:#0a1a5c;border:2px solid #2a6bff}.bar i{display:block;height:100%;background:#3dff9a}
+.info{left:50%;bottom:130px;transform:translateX(-50%);width:340px;border-color:#b45cff;animation:pop .15s steps(3)}
+.info .x{position:absolute;right:6px;top:4px;cursor:pointer}
+@keyframes pop{from{transform:translateX(-50%) scale(.9)}}
+/* world */
+.plate{fill:#070d3a}.plate-t{font:5px 'Press Start 2P',monospace}
+.bldg .win{animation:flick 3s steps(2) infinite}.bldg.active{filter:drop-shadow(0 0 6px var(--c))}.bldg.active .win{fill:#fff}.bldg.sel rect:first-child{stroke-width:3}
+.lane{animation:flow 1.2s linear infinite}
+.wave{animation:wave 6s ease-in-out infinite alternate}
+.snow rect{animation:fall linear infinite}.tree{animation:sway 4s ease-in-out infinite alternate;transform-box:fill-box;transform-origin:bottom}
+.boats{animation:boat 14s ease-in-out infinite alternate}
+.spin{animation:spin 3s linear infinite;transform-box:fill-box;transform-origin:center}.ring{animation:pulse 2s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+.core{animation:pulse 1.6s ease-in-out infinite}.float{animation:rise 3s linear infinite}.steam{animation:rise 2.5s linear infinite}
+.spark{animation:spark .5s steps(2) infinite}.spark.d2{animation-delay:.25s}.warnlight{animation:flick .8s steps(2) infinite}
+.barrier rect{transition:fill .3s}.barrier.idle,.barrier.pass,.barrier.fail{animation:pulse 1.4s ease-in-out infinite}.barrier .scan{animation:scan 2s linear infinite}
+.agent .body{transform-box:fill-box;transform-origin:bottom}
+.agent[data-dir=left] .flip{transform:scaleX(-1)}
+.agent[data-anim=walk] .body{animation:bob .3s steps(2) infinite}.agent[data-anim=work] .body{animation:work .6s steps(2) infinite}.agent[data-anim=idle] .body{animation:idle 2s ease-in-out infinite}
+.agent[data-anim=walk] .leg.l{animation:step .3s steps(2) infinite}.agent[data-anim=walk] .leg.r{animation:step .3s steps(2) infinite reverse}
+.drone .hover{animation:hover 1.2s ease-in-out infinite}.drone .prop{animation:flick .1s steps(2) infinite}
+.dest{animation:pulse 1s ease-in-out infinite;transform-box:fill-box;transform-origin:center}
+@keyframes flow{to{stroke-dashoffset:-16}}@keyframes wave{to{transform:translateX(30px)}}@keyframes fall{to{transform:translate(30px,540px)}}
+@keyframes sway{to{transform:skewX(4deg)}}@keyframes boat{to{transform:translateX(120px)}}@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pulse{50%{opacity:.45}}@keyframes rise{to{transform:translateY(-14px);opacity:0}}@keyframes spark{50%{opacity:0}}
+@keyframes flick{50%{opacity:.55}}@keyframes scan{to{transform:translateY(58px)}}@keyframes bob{to{transform:translateY(-1.5px)}}
+@keyframes work{to{transform:translateX(1px)}}@keyframes idle{50%{transform:translateY(-.6px)}}@keyframes step{to{transform:translateY(-1px)}}@keyframes hover{50%{transform:translateY(-3px)}}
+@media (prefers-reduced-motion:reduce){.city *{animation-duration:0s!important;animation-iteration-count:1!important}}
+@media (max-width:900px){.crew,.right,.activity{display:none}}
+
+.agent{filter:drop-shadow(0 0 .6px #000)}.agent .back,.agent[data-dir=up] .front{display:none}.agent[data-dir=up] .back{display:inline}
+.agent .fr2{visibility:hidden}.agent[data-anim=idle] .fr1{visibility:hidden}.agent[data-anim=idle] .fr2{visibility:visible}
+.agent[data-anim=walk] .fr1{animation:v1 .36s steps(1) infinite}.agent[data-anim=walk] .fr2{animation:v2 .36s steps(1) infinite}
+.agent[data-anim=work] .fr1{animation:v1 .7s steps(1) infinite}.agent[data-anim=work] .fr2{animation:v2 .7s steps(1) infinite}
+.agent .lbl{opacity:0;pointer-events:none}.agent:hover .lbl{opacity:1}.selring{animation:pulse 1s ease-in-out infinite}
+@keyframes v1{0%{visibility:visible}50%{visibility:hidden}}@keyframes v2{0%{visibility:hidden}50%{visibility:visible}}
+.shore{animation:flow 2s linear infinite}.lamp{animation:flick 2.4s steps(2) infinite}.arm{animation:armswing 1.2s ease-in-out infinite alternate;transform-box:fill-box;transform-origin:bottom}
+.ring.d2,.core.d2{animation-delay:.8s}.boats.b2{animation-duration:20s;animation-direction:alternate-reverse}.scan{animation:scan 2.4s linear infinite}
+@keyframes armswing{to{transform:rotate(14deg)}}
+.crew .row{align-items:center}

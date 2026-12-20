@@ -48,6 +48,7 @@ export interface FixerPort extends FakeTagged {
     issue: SonarIssue;
     worktree: string;
     attempt: number;
+    feedback?: string;
   }): Promise<FixerResult>;
 }
 
@@ -63,6 +64,7 @@ export interface TestRunSummary {
   failed: number;
   durationMs: number;
   coveragePct?: number;
+  failureOutput?: string;
 }
 
 export interface TestRunnerPort extends FakeTagged {

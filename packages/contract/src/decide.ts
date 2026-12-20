@@ -36,6 +36,7 @@ export const PolicySchema = z.object({
   concurrency: z.number().int().positive(),
   autoMerge: z.boolean(),
   maxChangedLines: z.number().int().positive(),
+  maxFixAttempts: z.number().int().min(1).max(10).optional(),
   neverAutoMerge: z.array(z.string().min(1)),
   budget: z.object({
     maxUsd: z.number().positive(),

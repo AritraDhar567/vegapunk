@@ -161,4 +161,66 @@ describe("city: pure ledger reducer", () => {
     expect(state.shiftStatus).toBe("RUNNING");
     expect(state.hasSynthetic).toBe(false);
   });
+
+  it("preserves per-issue gates including Lilith adversarial_check and Shaka rationale", () => {
+    const events: LedgerEvent[] = [
+      {
+        v: 1,
+        id: "s3:VP-1:gate:1",
+        seq: 1,
+        ts: "2026-12-19T22:01:00+05:30",
+        shiftId: "s3",
+        agent: "pythagoras",
+        type: "gate_result",
+        issueKey: "VP-1",
+        message: "Gate tests_green: pass",
+        data: { gate: { gateId: "tests_green", status: "pass", reason: "2676/2676 pass" } },
+        evidence: { testsBefore: "2676/2676", testsAfter: "2676/2676" },
+      },
+      {
+        v: 1,
+        id: "s3:VP-1:lilith:1",
+        seq: 2,
+        ts: "2026-12-19T22:02:00+05:30",
+        shiftId: "s3",
+        agent: "lilith",
+        type: "gate_result",
+        issueKey: "VP-1",
+        message: "Gate adversarial_check: pass",
+        data: { gate: { gateId: "adversarial_check", status: "pass", reason: "Diff clean" } },
+      },
+      {
+        v: 1,
+        id: "s3:VP-2:gate:1",
+        seq: 3,
+        ts: "2026-12-19T22:03:00+05:30",
+        shiftId: "s3",
+        agent: "pythagoras",
+        type: "gate_result",
+        issueKey: "VP-2",
+        message: "Gate tests_green: pass",
+        data: { gate: { gateId: "tests_green", status: "pass", reason: "All green" } },
+      },
+      {
+        v: 1,
+        id: "s3:VP-1:merged:1",
+        seq: 4,
+        ts: "2026-12-19T22:04:00+05:30",
+        shiftId: "s3",
+        agent: "shaka",
+        type: "pr_merged",
+        issueKey: "VP-1",
+        state: "MERGED",
+        message: "Merged PR #3",
+        data: { rationale: "All 5 deterministic and red-team gates passed cleanly." },
+      },
+    ];
+
+    const state = foldLedger(events);
+    expect(Object.keys(state.gates)).toHaveLength(3);
+    expect(state.gates["VP-1:adversarial_check"]?.status).toBe("pass");
+    expect(state.gates["VP-2:tests_green"]?.issueKey).toBe("VP-2");
+    expect(state.drones["VP-1"]?.rationale).toContain("red-team gates passed");
+    expect(state.drones["VP-1"]?.testsBefore).toBe("2676/2676");
+  });
 });

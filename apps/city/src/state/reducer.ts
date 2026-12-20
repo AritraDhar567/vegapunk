@@ -81,6 +81,9 @@ function toProvenance(event: LedgerEvent): ProvenanceRecord {
     prUrl: event.evidence?.prUrl,
     sonarUrl: event.evidence?.sonarUrl,
     branch: event.evidence?.branch,
+    testsBefore: event.evidence?.testsBefore,
+    testsAfter: event.evidence?.testsAfter,
+    rationale: typeof event.data?.rationale === "string" ? event.data.rationale : undefined,
   };
 }
 
@@ -228,7 +231,8 @@ function applyGateResult(
     | { gateId?: unknown; status?: unknown; reason?: unknown }
     | undefined;
   if (gate && typeof gate.gateId === "string") {
-    gates[gate.gateId] = {
+    const key = `${event.issueKey ?? "shift"}:${gate.gateId}`;
+    gates[key] = {
       gateId: gate.gateId,
       status: typeof gate.status === "string" ? gate.status : "inconclusive",
       reason: typeof gate.reason === "string" ? gate.reason : event.message,
@@ -401,6 +405,15 @@ export function reduceLedgerEvent(state: CityState, event: LedgerEvent): CitySta
     }
     if (event.evidence?.branch) {
       drone.branch = event.evidence.branch;
+    }
+    if (event.evidence?.testsBefore) {
+      drone.testsBefore = event.evidence.testsBefore;
+    }
+    if (event.evidence?.testsAfter) {
+      drone.testsAfter = event.evidence.testsAfter;
+    }
+    if (typeof event.data?.rationale === "string") {
+      drone.rationale = event.data.rationale;
     }
     if (event.evidence?.costUsd) {
       drone.costUsd = Number((drone.costUsd + event.evidence.costUsd).toFixed(4));
