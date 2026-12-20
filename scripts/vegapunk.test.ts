@@ -15,6 +15,7 @@ import {
   runDoctorCommand,
   runRealShiftCommand,
   runReplayBundleCommand,
+  runReportCommand,
   runScrubCommand,
   runSnapshotCommand,
   runStatusCommand,
@@ -766,5 +767,254 @@ describe("scripts/vegapunk CLI", () => {
     );
     expect(missingRes.exitCode).toBe(0);
     expect(missingRes.shifts).toEqual([]);
+  });
+
+  it("publishes Morning Report to Slack at shift end, deduplicates retries, and never breaks core on Slack failure", async () => {
+    const work = makeTempDir("vp-slack-e2e-");
+    const fakeSlackToken = ["xoxb", "e2e", "999", "secret"].join("-");
+    const baseEnv = {
+      SONAR_TOKEN: "sonar_secret_value_123",
+      TARGET_SONAR_KEY: "srinjoy356_darkreader",
+      TARGET_GITHUB_TOKEN: "gh_secret_value_456",
+      TARGET_REPO_URL: "https://github.com/srinjoy356/darkreader",
+      SONAR_GATE_POLL_INTERVAL_MS: "1",
+      SONAR_GATE_TIMEOUT_MS: "5",
+      SLACK_ENABLED: "true",
+      SLACK_BOT_TOKEN: fakeSlackToken,
+      SLACK_CHANNEL_ID: "C_OPS",
+      SLACK_MAX_RETRIES: "0",
+    };
+
+    const makePorts = (wtDir: string) => {
+      const wtPath = join(wtDir, "SLK-1");
+      mkdirSync(join(wtPath, "src"), { recursive: true });
+      writeFileSync(join(wtPath, "src", "a.ts"), "export const x = 1;\n", "utf8");
+      execFileSync("git", ["init", "-q"], { cwd: wtPath });
+      execFileSync("git", ["config", "user.email", "ci@example.com"], { cwd: wtPath });
+      execFileSync("git", ["config", "user.name", "CI"], { cwd: wtPath });
+      execFileSync("git", ["add", "-A"], { cwd: wtPath });
+      execFileSync("git", ["commit", "-q", "-m", "init"], { cwd: wtPath });
+      return {
+        issueSource: {
+          async listOpenIssues() {
+            return [
+              {
+                key: "SLK-1",
+                rule: "typescript:S2310",
+                type: "CODE_SMELL" as const,
+                severity: "MAJOR" as const,
+                file: "src/a.ts",
+                line: 5,
+                message: "Fix loop counter",
+                effortMinutes: 10,
+              },
+            ];
+          },
+          async getIssue(key: string) {
+            return {
+              key,
+              rule: "typescript:S2310",
+              type: "CODE_SMELL" as const,
+              severity: "MAJOR" as const,
+              file: "src/a.ts",
+              line: 5,
+              message: "Fix loop counter",
+              effortMinutes: 10,
+            };
+          },
+        },
+        quality: {
+          async pullRequestGate() {
+            return {
+              status: "OK" as const,
+              resolvedIssueKeys: ["SLK-1"],
+              newIssueKeys: [],
+              url: "https://sonarcloud.io/summary/new_code?id=srinjoy356_darkreader&pullRequest=9",
+            };
+          },
+          async projectDebtMinutes() {
+            return 120;
+          },
+        },
+        worktree: {
+          async prepare() {
+            return wtPath;
+          },
+          async reset() {},
+          async remove() {},
+        },
+        fixer: {
+          async fix(req: { worktree: string }) {
+            writeFileSync(join(req.worktree, "src", "a.ts"), "export const x = 2;\n", "utf8");
+            return { ok: true, summary: "Fixed SLK-1", costUsd: 0.05 };
+          },
+        },
+        testRunner: {
+          async run() {
+            return { passed: true, total: 10, failed: 0, durationMs: 25 };
+          },
+        },
+        scm: {
+          async pushBranch() {
+            return { branch: "vegapunk/SLK-1", commitSha: "abc1234" };
+          },
+          async findPullRequest() {
+            return null;
+          },
+          async openPullRequest(branch: string) {
+            return {
+              number: 9,
+              url: "https://github.com/srinjoy356/darkreader/pull/9",
+              headBranch: branch,
+              state: "open" as const,
+            };
+          },
+          async mergePullRequest() {},
+          async labelPullRequest() {},
+          async revertMerged() {},
+          async mainStatus() {
+            return { ciGreen: true, sonarGateOk: true };
+          },
+        },
+        clock: {
+          now: () => new Date("2026-12-20T04:00:00Z"),
+          sleep: async () => {},
+        },
+      };
+    };
+
+    const snapshotter = {
+      async getProjectSnapshot() {
+        return {
+          projectKey: "srinjoy356_darkreader",
+          capturedAt: "2026-12-20T04:00:00.000Z",
+          debtMinutes: 120,
+          bugs: 0,
+          vulnerabilities: 0,
+          codeSmells: 12,
+          securityHotspots: 0,
+          totalIssues: 12,
+        };
+      },
+    };
+
+    // 1. Slack API fails (HTTP 500): core shift MUST complete, merge, write ledger & local report
+    const outFail = join(work, "out-fail");
+    const wtFail = join(work, "wt-fail");
+    let failAttempts = 0;
+    const resFail = await runRealShiftCommand(
+      [
+        "--shift-id",
+        "slack-fail-shift",
+        "--max-issues",
+        "1",
+        "--concurrency",
+        "1",
+        "--patrol-ticks",
+        "0",
+        "--out",
+        outFail,
+        "--state-dir",
+        join(work, "state-fail"),
+      ],
+      REPO_ROOT,
+      {
+        env: baseEnv,
+        ports: makePorts(wtFail),
+        sonarSnapshotter: snapshotter,
+        skipRepoBootstrap: true,
+        slackFetch: async () => {
+          failAttempts += 1;
+          return new Response("internal error", { status: 500 });
+        },
+      }
+    );
+
+    expect(failAttempts).toBe(1);
+    expect(resFail.issuesProcessed).toBe(1);
+    expect((resFail.slackDelivery as { status: string }).status).toBe("failed");
+    expect(existsSync(join(outFail, "report.md"))).toBe(true);
+    expect(existsSync(join(outFail, "report.html"))).toBe(true);
+    expect(existsSync(join(outFail, "discord.txt"))).toBe(true);
+    expect(existsSync(join(outFail, "slack-delivery.json"))).toBe(false);
+    const failLedger = readLedger(join(outFail, "ledger.jsonl"));
+    expect(failLedger.some((e) => e.type === "pr_merged")).toBe(true);
+    expect(failLedger.some((e) => e.type === "report_written")).toBe(true);
+    expect(failLedger.some((e) => e.type === "shift_ended")).toBe(true);
+
+    // 2. Retrying `report` after Slack recovers delivers once, then deduplicates on repeat
+    const postedBodies: string[] = [];
+    const okFetch = async (_input: string | URL | Request, init?: RequestInit) => {
+      postedBodies.push(String(init?.body ?? ""));
+      return new Response(
+        JSON.stringify({ ok: true, channel: "C_OPS", ts: "1734701000.000100" }),
+        { status: 200 }
+      );
+    };
+
+    const retryRep = await runReportCommand(
+      ["--shift-id", "slack-fail-shift", "--out", outFail],
+      REPO_ROOT,
+      { env: baseEnv, fetchImpl: okFetch }
+    );
+    expect(retryRep.exitCode).toBe(0);
+    expect(retryRep.slackDelivery?.status).toBe("sent");
+    expect(postedBodies).toHaveLength(1);
+    expect(postedBodies[0]).toContain("slack-fail-shift");
+    expect(postedBodies[0]).toContain("https://github.com/srinjoy356/darkreader/pull/9");
+    expect(existsSync(join(outFail, "slack-delivery.json"))).toBe(true);
+
+    const dupRep = await runReportCommand(
+      ["--shift-id", "slack-fail-shift", "--out", outFail],
+      REPO_ROOT,
+      { env: baseEnv, fetchImpl: okFetch }
+    );
+    expect(dupRep.slackDelivery?.status).toBe("skipped_duplicate");
+    expect(postedBodies).toHaveLength(1);
+
+    // 3. Disabled Slack still writes local reports and makes zero Slack HTTP calls
+    const outDisabled = join(work, "out-disabled");
+    const wtDisabled = join(work, "wt-disabled");
+    let disabledCalls = 0;
+    const resDisabled = await runRealShiftCommand(
+      [
+        "--shift-id",
+        "slack-off-shift",
+        "--max-issues",
+        "1",
+        "--concurrency",
+        "1",
+        "--patrol-ticks",
+        "0",
+        "--out",
+        outDisabled,
+        "--state-dir",
+        join(work, "state-disabled"),
+      ],
+      REPO_ROOT,
+      {
+        env: { ...baseEnv, SLACK_ENABLED: "false" },
+        ports: makePorts(wtDisabled),
+        sonarSnapshotter: snapshotter,
+        skipRepoBootstrap: true,
+        slackFetch: async () => {
+          disabledCalls += 1;
+          return new Response("{}", { status: 200 });
+        },
+      }
+    );
+    expect(disabledCalls).toBe(0);
+    expect((resDisabled.slackDelivery as { status: string }).status).toBe("disabled");
+    expect(existsSync(join(outDisabled, "report.md"))).toBe(true);
+
+    // 4. Missing ledger / report generation failure sends zero Slack messages
+    const missingCallsBefore = postedBodies.length;
+    const missingRep = await runReportCommand(
+      ["--shift-id", "missing-ledger", "--out", join(work, "missing-dir")],
+      REPO_ROOT,
+      { env: baseEnv, fetchImpl: okFetch }
+    );
+    expect(missingRep.exitCode).toBe(2);
+    expect(postedBodies).toHaveLength(missingCallsBefore);
   });
 });

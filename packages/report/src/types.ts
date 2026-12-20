@@ -82,5 +82,6 @@ export interface MorningReportOutput {
   html: string;
   discordMessage: string;
   sonarEvidence?: SonarBeforeAfterEvidence;
+  satelliteNotes?: Record<ReportSatelliteKey, string>;
   sanitizedSatellites?: ReportSatelliteKey[];
 }

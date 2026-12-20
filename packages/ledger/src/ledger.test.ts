@@ -205,6 +205,7 @@ describe("ledger: publish scrubber", () => {
 
     const fakeGhToken = ["ghp", "secretToken1234567890"].join("_");
     const fakeNvKey = ["nvapi", "SecretKeyValue987654321"].join("-");
+    const fakeSlackToken = ["xoxb", "111", "222", "secretSlack"].join("-");
     const dirtyEvent = {
       v: 1 as const,
       id: "s1:VP-1:fix_produced:1",
@@ -215,7 +216,7 @@ describe("ledger: publish scrubber", () => {
       type: "fix_produced" as const,
       issueKey: "VP-1",
       state: "FIXED_LOCAL" as const,
-      message: `Author dev.user@example.com ran /Users/alice/work/repo/src/a.ts with ${fakeGhToken} and Bearer mySecretBearer999`,
+      message: `Author dev.user@example.com ran /Users/alice/work/repo/src/a.ts with ${fakeGhToken}, ${fakeSlackToken}, and Bearer mySecretBearer999`,
       data: {
         worktree: "C:\\Users\\alice\\wt\\VP-1",
         apiKey: fakeNvKey,
@@ -240,6 +241,7 @@ describe("ledger: publish scrubber", () => {
     expect(serialized).not.toContain("/Users/alice");
     expect(serialized).not.toContain("C:\\Users\\alice");
     expect(serialized).not.toContain(fakeGhToken);
+    expect(serialized).not.toContain(fakeSlackToken);
     expect(serialized).not.toContain("mySecretBearer999");
     expect(serialized).not.toContain(fakeNvKey);
     expect(serialized).not.toContain("my-custom-secret-value");
